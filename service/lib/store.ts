@@ -55,6 +55,20 @@ export function formatPrice(amount: number, currency?: string): string {
   return `${currencySymbol(currency)}${n.toLocaleString("en-NG")}`;
 }
 
+/** URL-safe product slug: "iPhone 13 128GB" + "abc123" -> "iphone-13-128gb-abc123". */
+export function productSlug(name: string, id: string): string {
+  const base = slugify(name);
+  const tail = (id ?? "").toString().slice(-6).toLowerCase().replace(/[^a-z0-9]/g, "");
+  return tail ? `${base}-${tail}` : base;
+}
+
+/** Match a product URL slug back to a product id (suffix match, then full match). */
+export function matchesProductSlug(p: { id: string; name: string }, slug: string): boolean {
+  const clean = (slug ?? "").toLowerCase().trim();
+  if (!clean) return false;
+  if (p.id.toLowerCase() === clean) return true;
+  return productSlug(p.name, p.id).toLowerCase() === clean;
+}
 /** Digits-only phone for wa.me links (drops +, spaces, dashes). */
 export function waDigits(phone: string | undefined): string {
   return (phone ?? "").replace(/\D/g, "");

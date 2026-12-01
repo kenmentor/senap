@@ -2,7 +2,7 @@ import { dbConnect, docId } from "@/lib/db/mongoose";
 import { Settings } from "@/lib/db/models/Settings";
 import { User } from "@/lib/db/models/User";
 import { Product } from "@/lib/db/models/Product";
-import { slugify } from "@/lib/store";
+import { matchesProductSlug, productSlug, slugify } from "@/lib/store";
 
 export type StoreProduct = {
   id: string;
@@ -80,8 +80,7 @@ export async function canonicalSlugForLegacy(slug: string): Promise<string | nul
     return null;
   }
 }
-export async function getStoreData(slug: string): Promise<StoreData | null> {
-  try {
+export async function getStoreData(slug: string): Promise<StoreData | null> {  try {
     const clean = (slug ?? "").toLowerCase().trim();
     if (!clean) return null;
     await dbConnect();
@@ -179,4 +178,18 @@ export async function getStoreData(slug: string): Promise<StoreData | null> {
   } catch {
     return null;
   }
+}
+
+export { productSlug, matchesProductSlug };
+
+export async function getStoreProduct(
+  shopSlug: string,
+  productSlugParam: string,
+): Promise<(StoreData & { product: StoreProduct }) | null> {
+  const data = await getStoreData(shopSlug);
+  if (!data) return null;
+  const product =
+    data.products.find((p) => matchesProductSlug(p, productSlugParam)) ?? null;
+  if (!product) return null;
+  return { ...data, product };
 }

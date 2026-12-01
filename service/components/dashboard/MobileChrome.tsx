@@ -15,6 +15,7 @@ import {
   BarChart3,
   LogOut,
   MoreHorizontal,
+  ShoppingCart,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -27,13 +28,6 @@ const tabs = [
   { href: "/dashboard/agent", label: "Agent", icon: UserRound, exact: false },
 ];
 
-const moreItems = [
-  { href: "/dashboard/store", label: "Store", icon: Store, desc: "Buyer page, link & QR" },
-  { href: "/dashboard/plugins", label: "Plugins", icon: Blocks, desc: "Status, promos & tools" },
-  { href: "/dashboard/settings", label: "Settings", icon: Settings, desc: "Business, hours & access" },
-  { href: "/dashboard/admin", label: "Platform", icon: BarChart3, desc: "Site-wide tracking" },
-];
-
 /**
  * Native mobile chrome: sticky top bar + iOS-style bottom tab bar.
  * Desktop (`md:` and up) keeps the sidebar — this renders nothing there.
@@ -43,6 +37,7 @@ export default function MobileChrome() {
   const router = useRouter();
   const [moreOpen, setMoreOpen] = useState(false);
   const [userName, setUserName] = useState("");
+  const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -51,11 +46,20 @@ export default function MobileChrome() {
         if (!res.ok) return;
         const me = await res.json();
         if (me.name) setUserName(me.name);
+        if (me.isPlatformAdmin === true) setIsAdmin(true);
       } catch {
         /* offline — sheet still works */
       }
     })();
   }, []);
+
+  const moreItems = [
+    { href: "/dashboard/orders", label: "Orders", icon: ShoppingCart, desc: "Confirm cart checkouts" },
+    { href: "/dashboard/store", label: "Store", icon: Store, desc: "Buyer page, link & QR" },
+    { href: "/dashboard/plugins", label: "Plugins", icon: Blocks, desc: "Status, promos & tools" },
+    { href: "/dashboard/settings", label: "Settings", icon: Settings, desc: "Business, hours & access" },
+    ...(isAdmin ? [{ href: "/dashboard/admin", label: "Platform", icon: BarChart3, desc: "Site-wide tracking" }] : []),
+  ];
 
   // Lock body scroll while the sheet is open (native bottom-sheet feel).
   useEffect(() => {

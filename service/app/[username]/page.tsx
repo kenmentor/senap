@@ -30,5 +30,5 @@ export default async function UsernameStorePage({ params }: { params: { username
   if (RESERVED.has(clean)) notFound();
   const data = await getStoreData(clean);
   if (!data) notFound();
-  return <StoreGrid business={data.business} products={data.products} />;
+  return <StoreGrid shopSlug={clean} business={data.business} products={data.products} />;
 }

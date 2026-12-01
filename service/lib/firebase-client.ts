@@ -4,6 +4,8 @@ import { initializeApp, getApps, type FirebaseApp } from "firebase/app";
 import {
   getAuth,
   GoogleAuthProvider,
+  setPersistence,
+  browserLocalPersistence,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -14,6 +16,7 @@ import {
 
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
+let persistenceSet = false;
 
 /** True only when the Firebase web config is present. */
 export function firebaseConfigured(): boolean {
@@ -44,6 +47,15 @@ function getClientAuth(): Auth | null {
       });
   }
   auth ??= getAuth(app);
+  // Pin local persistence up front: the redirect handshake + the observer
+  // both depend on it, and some desktop setups (strict tracking prevention)
+  // would otherwise drop the session between Google and the return trip.
+  if (!persistenceSet) {
+    persistenceSet = true;
+    setPersistence(auth, browserLocalPersistence).catch(() => {
+      persistenceSet = false;
+    });
+  }
   return auth;
 }
 

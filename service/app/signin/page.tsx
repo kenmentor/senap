@@ -86,21 +86,38 @@ function SigninForm() {
 
   useEffect(() => {
     setMissingKeys(missingFirebaseKeys());
+    // Firebase email-action links (apiKey + oobCode: verification, reset,
+    // email-link sign-in) sometimes land here from an old inbox tab. This app
+    // signs in with Google only — say so plainly instead of letting the
+    // redirect give-up timer below blame popups.
+    const params = new URLSearchParams(window.location.search);
+    const isEmailAction =
+      params.has("oobCode") || (params.has("mode") && params.has("apiKey"));
+    if (isEmailAction) {
+      try {
+        window.sessionStorage.removeItem("senap-redirect-pending");
+      } catch {
+        /* ignore */
+      }
+      setError(
+        "That link is an email verification link, not a sign-in button — Senap signs in with Google only. Tap “Sign in with Google” below.",
+      );
+    }
     // Did we just come back from a Google redirect? If so, something must
     // resolve within seconds (redirect result or observer) — otherwise the
     // redirect died silently, and we say so instead of "refreshing".
     let giveUpTimer: number | null = null;
     try {
-      if (window.sessionStorage.getItem("senap-redirect-pending")) {
+      if (!isEmailAction && window.sessionStorage.getItem("senap-redirect-pending")) {
         window.sessionStorage.removeItem("senap-redirect-pending");
         setReturning(true);
         setError(null); // stale popup-blocked error must not linger into the retry
         giveUpTimer = window.setTimeout(() => {
           setReturning(false);
           setError(
-            "Google sent you back but sign-in didn't complete in this browser. Try desktop Chrome, or tap the button again with popups allowed.",
+            "Google sent you back but sign-in didn't complete in this browser. Desktop blockers are the usual cause: allow popups for this site and turn off strict tracking prevention (or Shields), then tap the button again. Mobile browsers are more permissive, which is why it works there.",
           );
-        }, 9000);
+        }, 15000);
       }
     } catch {
       /* private mode — skip the diagnosis hint */

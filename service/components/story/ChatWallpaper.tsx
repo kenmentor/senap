@@ -17,10 +17,10 @@ export default function ChatWallpaper({
       className="pointer-events-none absolute inset-0"
       style={{
         opacity,
-        backgroundImage: `url(/wa-bg.png), url(${image})`,
-        backgroundSize: "cover, auto",
-        backgroundRepeat: "no-repeat, repeat",
-        backgroundPosition: "center, top left"
+        backgroundImage: `url(${image})`,
+        backgroundSize: "auto",
+        backgroundRepeat: "repeat",
+        backgroundPosition: "top left"
       }}
     />
   );
