@@ -2261,7 +2261,9 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     quotedParticipant?: string | null;
     quotedText?: string | null;
   }): Promise<void> {
-    const { remoteJid, key, text, kind, sentAt, pushName, sock, alreadyLogged, rawForLog } = args;
+    const { remoteJid, key, sentAt, pushName, sock, alreadyLogged, rawForLog } = args;
+    let text = args.text;
+    let kind: IncomingKind = args.kind;
     const mentioned = args.mentioned ?? [];
     const quotedParticipant = args.quotedParticipant ?? null;
     const quotedText = (args.quotedText ?? "").trim().slice(0, 300);
@@ -2365,6 +2367,22 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     // NOTE: no read receipt yet. Single ticks stay while she thinks; the
     // blue ticks land together with typing + reply, so the customer never
     // watches "seen" sit with no answer coming.
+    // Voice notes go through Groq Whisper first: a transcript turns the note
+    // into plain text and the normal pipeline answers it. Anything else, or
+    // a failed transcription, keeps the honest fallback below.
+    if (kind === "audio" && rawForLog) {
+      try {
+        const { transcribeVoiceNote } = await import("./voice-transcribe.js");
+        const heard = await transcribeVoiceNote(rawForLog);
+        if (heard) {
+          console.log(`[voice] transcribed ${heard.length} chars in "${remoteJid}"`);
+          text = `[Voice note]: ${heard}`;
+          kind = "text";
+        }
+      } catch {
+        /* fall through to the fallback reply */
+      }
+    }
     if (!text || (kind !== "text" && /^\[.*\]$/.test(text))) {
       const reply =
         kind === "audio"
