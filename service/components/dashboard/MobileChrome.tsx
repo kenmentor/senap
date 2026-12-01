@@ -8,8 +8,7 @@ import {
   QrCode,
   UserRound,
   Users,
-  Package,
-  Store,
+  ShoppingBag,
   Blocks,
   Settings,
   BarChart3,
@@ -23,7 +22,7 @@ import { cn } from "@/lib/utils";
 const tabs = [
   { href: "/dashboard", label: "Home", icon: Home, exact: true },
   { href: "/dashboard/link", label: "Link", icon: QrCode, exact: false },
-  { href: "/dashboard/products", label: "Products", icon: Package, exact: false },
+  { href: "/dashboard/products", label: "Store", icon: ShoppingBag, exact: false },
   { href: "/dashboard/groups", label: "Groups", icon: Users, exact: false },
   { href: "/dashboard/agent", label: "Agent", icon: UserRound, exact: false },
 ];
@@ -55,7 +54,6 @@ export default function MobileChrome() {
 
   const moreItems = [
     { href: "/dashboard/orders", label: "Orders", icon: ShoppingCart, desc: "Confirm cart checkouts" },
-    { href: "/dashboard/store", label: "Store", icon: Store, desc: "Buyer page, link & QR" },
     { href: "/dashboard/plugins", label: "Plugins", icon: Blocks, desc: "Status, promos & tools" },
     { href: "/dashboard/settings", label: "Settings", icon: Settings, desc: "Business, hours & access" },
     ...(isAdmin ? [{ href: "/dashboard/admin", label: "Platform", icon: BarChart3, desc: "Site-wide tracking" }] : []),

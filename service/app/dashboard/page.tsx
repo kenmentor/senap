@@ -596,8 +596,8 @@ export default function DashboardHome() {
               </div>
               <div className="mt-3 grid grid-cols-3 gap-2">
                 {[
-                  { href: "/dashboard/products" as const, icon: Package, label: "Products" },
-                  { href: "/dashboard/store" as const, icon: StoreIcon, label: "Store" },
+                  { href: "/dashboard/products" as const, icon: StoreIcon, label: "Store" },
+                  { href: "/dashboard/orders" as const, icon: Package, label: "Orders" },
                   { href: "/dashboard/agent" as const, icon: Bot, label: "Agent" },
                 ].map((s) => {
                   const Icon = s.icon;
@@ -614,7 +614,7 @@ export default function DashboardHome() {
                   );
                 })}
               </div>
-              <Link href="/dashboard/store" className="mt-3 block text-center text-[12.5px] font-semibold" style={{ color: "#00d19f" }}>
+              <Link href="/dashboard/products" className="mt-3 block text-center text-[12.5px] font-semibold" style={{ color: "#00d19f" }}>
                 Just looking? Preview your store →
               </Link>
             </li>
@@ -630,7 +630,7 @@ export default function DashboardHome() {
           <div className="mt-3 grid grid-cols-3 gap-2">
             {[
               { href: "/dashboard/products" as const, icon: Package, label: "Add product" },
-              { href: "/dashboard/store" as const, icon: StoreIcon, label: "Store banner" },
+              { href: "/dashboard/products" as const, icon: StoreIcon, label: "Store setup" },
               { href: "/dashboard/agent" as const, icon: Bot, label: "Configure agent" },
             ].map((s) => {
               const Icon = s.icon;

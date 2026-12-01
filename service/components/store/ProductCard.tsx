@@ -45,10 +45,10 @@ export default function ProductCard({
 
   return (
     <article
-      className="group flex cursor-pointer flex-col overflow-hidden rounded-3xl transition outline-none hover:-translate-y-1 focus-visible:ring-2 focus-visible:ring-[#00a884]"
+      className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl transition outline-none hover:-translate-y-1 focus-visible:ring-2 focus-visible:ring-[#00a884]"
       style={{
-        border: "1px solid var(--border)",
-        background: "rgba(255,255,255,0.025)",
+        border: "1px solid rgba(255,255,255,0.08)",
+        background: "#111b21",
       }}
     >
       <Link
@@ -56,7 +56,8 @@ export default function ProductCard({
         aria-label={p.name}
         className="flex min-w-0 flex-1 flex-col outline-none"
       >
-        <div className="relative aspect-[4/3] overflow-hidden" style={{ background: "#0e151a" }}>
+        {/* Square photo like the market feeds — the product fills the frame */}
+        <div className="relative aspect-square overflow-hidden" style={{ background: "#0e151a" }}>
           {p.image ? (
             isVideoUrl(p.image) ? (
               <video
@@ -78,16 +79,21 @@ export default function ProductCard({
             )
           ) : (
             <span
-              className="flex h-full w-full items-center justify-center text-[22px] font-extrabold"
-              style={{ background: "#0e151a", color: "rgba(255,255,255,0.25)" }}
+              className="flex h-full w-full flex-col items-center justify-center gap-1"
+              style={{ background: "linear-gradient(135deg, #123b32 0%, #0e151a 70%)" }}
             >
-              {p.name.slice(0, 2).toUpperCase()}
+              <span className="text-[34px] font-extrabold" style={{ color: "rgba(255,255,255,0.85)" }}>
+                {p.name.slice(0, 2).toUpperCase()}
+              </span>
+              <span className="max-w-[80%] truncate text-[11px] font-semibold" style={{ color: "rgba(255,255,255,0.45)" }}>
+                {p.category}
+              </span>
             </span>
           )}
           <span
             className="absolute left-2.5 top-2.5 rounded-full px-2.5 py-1 text-[10.5px] font-bold"
             style={{
-              background: "rgba(0,0,0,0.6)",
+              background: "rgba(0,0,0,0.65)",
               color: out ? "#e66a6a" : "#00d19f",
               border: "1px solid rgba(255,255,255,0.14)",
               backdropFilter: "blur(6px)",
@@ -99,7 +105,7 @@ export default function ProductCard({
             <span
               className="absolute bottom-2.5 left-2.5 rounded-full px-2.5 py-1 text-[10.5px] font-bold tabular-nums"
               style={{
-                background: "rgba(0,0,0,0.6)",
+                background: "rgba(0,0,0,0.65)",
                 color: "#fff",
                 border: "1px solid rgba(255,255,255,0.14)",
               }}
@@ -108,19 +114,27 @@ export default function ProductCard({
             </span>
           )}
         </div>
-        <div className="flex min-w-0 flex-1 flex-col p-4">
-          <p className="text-[10.5px] font-bold uppercase tracking-wider" style={{ color: "var(--text-3)" }}>
-            {p.category} · <span style={{ color: conditionColor(p.condition) }}>{p.condition || "New"}</span>
+        {/* Jiji order: price first, then title, snippet, meta */}
+        <div className="flex min-w-0 flex-1 flex-col p-3">
+          <p className="text-[17px] font-extrabold tabular-nums leading-tight" style={{ color: "#00d19f" }}>
+            {price}
           </p>
-          <h3 className="mt-1 line-clamp-2 min-h-[38px] text-[14px] font-bold leading-snug" style={{ color: "#fff" }}>
+          <h3 className="mt-1 line-clamp-2 min-h-[38px] text-[13.5px] font-bold leading-snug" style={{ color: "#fff" }}>
             {p.name}
           </h3>
-          <p className="mt-auto pt-1 text-[17px] font-extrabold tabular-nums" style={{ color: "#fff" }}>
-            {price}
+          {p.description ? (
+            <p className="mt-0.5 line-clamp-1 text-[12px] leading-snug" style={{ color: "var(--text-3)" }}>
+              {p.description}
+            </p>
+          ) : null}
+          <p className="mt-1 truncate text-[11.5px]" style={{ color: "var(--text-2)" }}>
+            <span style={{ color: conditionColor(p.condition) }}>{p.condition || "New"}</span>
+            <span aria-hidden> · </span>
+            {out ? <span style={{ color: "#e66a6a", fontWeight: 700 }}>Out of stock</span> : <span>{p.quantity} left</span>}
           </p>
         </div>
       </Link>
-      <div className="flex gap-2 px-4 pb-4">
+      <div className="flex gap-2 px-3 pb-3">
         {!out && (
           <button
             onClick={(e) => { e.stopPropagation(); add(p); setOpen(true); }}

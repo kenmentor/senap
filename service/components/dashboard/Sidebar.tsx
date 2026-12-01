@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Home, QrCode, UserRound, Users, Package, Store, Blocks, Settings, PanelLeftClose, PanelLeftOpen, LogOut, BarChart3, ShoppingCart } from "lucide-react";
+import { Home, QrCode, UserRound, Users, ShoppingBag, Blocks, Settings, PanelLeftClose, PanelLeftOpen, LogOut, BarChart3, ShoppingCart } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export default function Sidebar() {
@@ -32,9 +32,8 @@ export default function Sidebar() {
     { href: "/dashboard/link", label: "Link", icon: QrCode, exact: false },
     { href: "/dashboard/agent", label: "Agent", icon: UserRound, exact: false },
     { href: "/dashboard/groups", label: "Groups", icon: Users, exact: false },
-    { href: "/dashboard/products", label: "Products", icon: Package, exact: false },
+    { href: "/dashboard/products", label: "Store", icon: ShoppingBag, exact: false },
     { href: "/dashboard/orders", label: "Orders", icon: ShoppingCart, exact: false },
-    { href: "/dashboard/store", label: "Store", icon: Store, exact: false },
     { href: "/dashboard/plugins", label: "Plugins", icon: Blocks, exact: false },
     { href: "/dashboard/settings", label: "Settings", icon: Settings, exact: false },
     ...(isAdmin ? [{ href: "/dashboard/admin", label: "Platform", icon: BarChart3, exact: false }] : []),

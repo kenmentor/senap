@@ -87,20 +87,28 @@ function SigninForm() {
   useEffect(() => {
     setMissingKeys(missingFirebaseKeys());
     // Firebase email-action links (apiKey + oobCode: verification, reset,
-    // email-link sign-in) sometimes land here from an old inbox tab. This app
-    // signs in with Google only — say so plainly instead of letting the
-    // redirect give-up timer below blame popups.
+    // email-link sign-in) sometimes land here from an old inbox tab or a
+    // restored session. This app signs in with Google only, so scrub the
+    // dead params (keeping ?next=) and let the button work — a stuck error
+    // here reads as "sign-in is broken" when it isn't.
     const params = new URLSearchParams(window.location.search);
     const isEmailAction =
       params.has("oobCode") || (params.has("mode") && params.has("apiKey"));
     if (isEmailAction) {
       try {
+        const keep = new URLSearchParams();
+        const nextParam = search.get("next");
+        if (nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")) {
+          keep.set("next", nextParam);
+        }
+        const clean = `${window.location.pathname}${keep.toString() ? `?${keep.toString()}` : ""}`;
+        window.history.replaceState(null, "", clean);
         window.sessionStorage.removeItem("senap-redirect-pending");
       } catch {
         /* ignore */
       }
       setError(
-        "That link is an email verification link, not a sign-in button — Senap signs in with Google only. Tap “Sign in with Google” below.",
+        "That tab held an old email link, so it was cleared — tap “Sign in with Google” below to continue.",
       );
     }
     // Did we just come back from a Google redirect? If so, something must
