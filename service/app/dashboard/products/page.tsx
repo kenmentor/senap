@@ -27,7 +27,6 @@ export default function ProductsPage() {
   const [modal, setModal] = useState<null | { mode: "add" } | { mode: "edit"; id: string }>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [step, setStep] = useState(0);
-  const [showLink, setShowLink] = useState(false);
   const [catFilter, setCatFilter] = useState("All");
   const [condFilter, setCondFilter] = useState("All");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -86,7 +85,6 @@ export default function ProductsPage() {
   const openAdd = () => {
     setDraft(emptyDraft);
     setStep(0);
-    setShowLink(false);
     setModal({ mode: "add" });
   };
 
@@ -258,7 +256,6 @@ export default function ProductsPage() {
   const openEdit = (p: Item) => {
     setDraft({ name: p.name, sku: p.sku, unitPrice: String(p.unitPrice), quantity: String(p.quantity), category: p.category, condition: p.condition ?? "New", description: p.description, image: p.image ?? "" });
     setStep(0);
-    setShowLink(false);
     setModal({ mode: "edit", id: p.id });
   };
 
@@ -1057,6 +1054,7 @@ function ProductWizard({
   cameraRef: { current: HTMLInputElement | null };
 }) {
   const [tried, setTried] = useState(false);
+  const [showLink, setShowLink] = useState(false);
   const price = Math.max(0, Number(draft.unitPrice) || 0);
   const qty = Math.max(0, Math.floor(Number(draft.quantity) || 0));
   const nameOk = draft.name.trim().length > 0;

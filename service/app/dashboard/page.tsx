@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Plus, RefreshCw, Check, MessageCircle, Clock3, Zap, X, ChevronDown, AlertTriangle, BellRing, TrendingUp, QrCode, Package, Store as StoreIcon, Bot, Smartphone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -340,6 +341,7 @@ function ChartTip({ active, payload, label }: { active?: boolean; payload?: { va
 }
 
 export default function DashboardHome() {
+  const router = useRouter();
   const [items, setItems] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
   const [dbDown, setDbDown] = useState(false);
@@ -490,6 +492,23 @@ export default function DashboardHome() {
     load();
     loadActivity();
     const t = window.setInterval(loadActivity, 30000);
+    // Local dev: unfinished setup bounces to the wizard so the flow can be
+    // tested end-to-end. Skippable per tab (welcome page "Skip for now").
+    try {
+      const host = window.location.hostname;
+      const local = host === "localhost" || host === "127.0.0.1" || host.endsWith(".local");
+      const skipped = window.sessionStorage.getItem("senap-onboarding-skipped") === "1";
+      if (local && !skipped) {
+        fetch("/api/onboarding")
+          .then((r) => r.json())
+          .then((d) => {
+            if (d && d.done === false) router.replace("/dashboard/welcome");
+          })
+          .catch(() => {});
+      }
+    } catch {
+      /* storage blocked — stay on home */
+    }
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -596,7 +615,7 @@ export default function DashboardHome() {
               </div>
               <div className="mt-3 grid grid-cols-3 gap-2">
                 {[
-                  { href: "/dashboard/products" as const, icon: StoreIcon, label: "Store" },
+                  { href: "/dashboard/welcome" as const, icon: StoreIcon, label: "Guided setup" },
                   { href: "/dashboard/orders" as const, icon: Package, label: "Orders" },
                   { href: "/dashboard/agent" as const, icon: Bot, label: "Agent" },
                 ].map((s) => {
@@ -614,8 +633,8 @@ export default function DashboardHome() {
                   );
                 })}
               </div>
-              <Link href="/dashboard/products" className="mt-3 block text-center text-[12.5px] font-semibold" style={{ color: "#00d19f" }}>
-                Just looking? Preview your store →
+              <Link href="/dashboard/welcome" className="mt-3 block text-center text-[12.5px] font-semibold" style={{ color: "#00d19f" }}>
+                New here? Answer 4 quick questions, we set the rest →
               </Link>
             </li>
           </ol>

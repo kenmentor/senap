@@ -95,3 +95,7 @@ services:
         sync: false # full service-account JSON on one line (server only)
       - key: COST_QUOTA
         value: "1000"
+      - key: GROQ_API_KEY
+        sync: false # guided-setup polish; same value as the agent's key (empty = templates apply)
+      - key: GROQ_MODEL
+        value: "openai/gpt-oss-20b"
