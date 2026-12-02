@@ -238,6 +238,29 @@ export default function LinkPage() {
     } else if (data.qr) {
       setQr(data.qr);
       setPhase("waiting");
+    } else {
+      // QR missing is a symptom, not a diagnosis — ask the session why and
+      // say it plainly instead of "Press Start, then scan" forever.
+      try {
+        const sRes = await fetch(`/api/agent/sessions/${encodeURIComponent(id)}`);
+        if (sRes.ok) {
+          const st = await sRes.json().catch(() => null) as { status?: string; lastError?: string | null } | null;
+          if (st && (st.status === "closed" || st.status === "logged_out") && st.lastError) {
+            setPhase("error");
+            stopPolling();
+            setError(`WhatsApp said: ${st.lastError} Press Start to retry.`);
+            return data;
+          }
+          if (st && st.status === "logged_out") {
+            setPhase("error");
+            stopPolling();
+            setError("This line was logged out on WhatsApp's side — press Start and scan the fresh code.");
+            return data;
+          }
+        }
+      } catch {
+        /* keep waiting — session state unreadable this tick */
+      }
     }
     return data;
   };
