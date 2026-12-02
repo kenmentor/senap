@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import QRCode from "react-qr-code";
@@ -99,17 +99,6 @@ export default function LinkPage() {
   const avatarFetchingRef = useRef<Set<string>>(new Set());
   const [serverUp, setServerUp] = useState(true);
   const [actionError, setActionError] = useState<string | null>(null);
-  // Agent sessions with no registry row: connected and working, but invisible
-  // on this tab. One tap claims them into this workspace.
-  const [stray, setStray] = useState<{ userId: string; status: string; connected: boolean; me: string | null }[]>([]);
-  const [claimBusy, setClaimBusy] = useState<string | null>(null);
-  // Derived live: a stray that now has a registry row stops showing,
-  // whatever path saved it (Done, Claim, relink) — no stale cards.
-  const knownIds = useMemo(
-    () => new Set(accounts.map((a) => engineIdOf(a).toLowerCase())),
-    [accounts],
-  );
-  const unlisted = stray.filter((s) => s.userId && !knownIds.has(s.userId.toLowerCase()));
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [pending, setPending] = useState<{ kind: "unlink" | "delete"; account: Account } | null>(null);
@@ -150,20 +139,6 @@ export default function LinkPage() {
         if (res.ok) {
           const list: Account[] = await res.json();
           setAccounts(list);
-          // Reconcile: agent may hold live sessions this registry never saw
-          // (linked before Done was pressed, registry wiped, etc.).
-          try {
-            const sRes = await fetch("/api/agent/sessions");
-            if (sRes.ok) {
-              const sessions: { userId: string; status: string; connected: boolean; me: string | null; claimed: boolean }[] = await sRes.json();
-              const known = new Set(list.map((a) => engineIdOf(a).toLowerCase()));
-              setStray(
-                sessions.filter((s) => s.userId && !known.has(s.userId.toLowerCase()) && (s.claimed === false || !s.claimed)),
-              );
-            }
-          } catch {
-            /* aggregate unavailable — registry list still stands */
-          }
         }
       } catch {
         /* offline — page still renders */
@@ -460,29 +435,6 @@ export default function LinkPage() {
     }
   };
 
-  const claimStray = async (s: { userId: string; me: string | null }) => {
-    if (claimBusy) return;
-    setClaimBusy(s.userId);
-    setActionError(null);
-    try {
-      // Prefer the line's real number from its own JID; fall back to the id.
-      const digits = (s.me ?? "").split("@")[0].replace(/\D/g, "");
-      const body = { number: digits || s.userId, name: "Shop line", linkedAt: "Today", engineId: s.userId, unlinked: false };
-      const res = await fetch("/api/accounts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? "Could not claim this line.");
-      }
-      const created: Account = await res.json();
-      setAccounts((v) => [...v, created]);
-      setStray((v) => v.filter((x) => x.userId !== s.userId));
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Could not claim this line.");
-    } finally {
-      setClaimBusy(null);
-    }
-  };
-
   const unlink = async (a: Account) => {
     const id = engineIdOf(a);
     setActionError(null);
@@ -541,27 +493,6 @@ export default function LinkPage() {
       )}
 
       <div className="grid gap-3">
-        {unlisted.map((s) => (
-          <div key={s.userId} className="rounded-2xl p-4" style={{ border: "1px solid rgba(0,168,132,0.45)", background: "rgba(0,168,132,0.06)" }}>
-            <div className="flex items-center gap-3">
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[14.5px] font-semibold" style={{ color: "#e9edef" }}>{s.userId}</span>
-                <span className="mt-0.5 flex items-center gap-1.5 text-[12px]" style={{ color: "#8a949b" }}>
-                  <span className={`h-1.5 w-1.5 rounded-full ${s.connected ? "" : "animate-pulse"}`} style={{ background: s.connected ? "#00d19f" : "#e8b45b" }} />
-                  {s.connected ? "Connected — working, but not listed here" : "Known to the agent — not listed here"}
-                </span>
-              </span>
-            </div>
-            <button
-              onClick={() => void claimStray(s)}
-              disabled={claimBusy === s.userId}
-              className="mt-3 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl text-[13.5px] font-bold transition active:scale-[0.99] disabled:opacity-50"
-              style={{ background: "#00a884", color: "#04241d" }}
-            >
-              {claimBusy === s.userId ? "Claiming…" : "Add to this workspace"}
-            </button>
-          </div>
-        ))}
         {accounts.map((a) => {
           const id = engineIdOf(a);
           const st = statusOf(a, states[id], serverUp);
@@ -604,6 +535,10 @@ export default function LinkPage() {
           <span className="text-[12px]" style={{ color: "#636c73" }}>Takes about a minute</span>
         </button>
       </div>
+      <p className="mt-3 px-1 text-center text-[12px] leading-relaxed" style={{ color: "#636c73" }}>
+        Only lines linked in this workspace ever appear here — nothing else&apos;s.
+        Linked before but don&apos;t see it? It lives under a different login: sign in with that account, or link it here again with a fresh name.
+      </p>
 
       {sheetOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 sm:items-center sm:p-6" onClick={closeSheet}>

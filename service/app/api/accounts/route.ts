@@ -36,14 +36,14 @@ export async function POST(req: Request) {
     // create two records. Same owner + engineId reuses the existing row.
     const existing = await LinkedAccount.findOne({ ownerId: me.id, engineId }).lean();
     if (existing) return NextResponse.json(docId(existing), { status: 200 });
-    // Isolation: a line already linked to a DIFFERENT workspace cannot be
-    // claimed here — otherwise anyone guessing an engineId could read that
-    // line's chats and drive its agent.
+    // Isolation: a device NAME taken in a different workspace cannot be
+    // reused here — the same name would merge two owners' lines. Pick a
+    // different device name and link again; possession is proven by the scan.
     const taken = (await LinkedAccount.findOne({ engineId, ownerId: { $ne: me.id } })
       .select("_id ownerId")
       .lean()) as { _id: unknown; ownerId?: unknown } | null;
     if (taken && String(taken.ownerId ?? "")) {
-      return NextResponse.json({ error: "That line is already linked to another workspace." }, { status: 409 });
+      return NextResponse.json({ error: "That device name is already used in another workspace. Use a different device name and link again." }, { status: 409 });
     }
     // Ownerless legacy row for this engine: adopt it into this workspace.
     if (taken) {
