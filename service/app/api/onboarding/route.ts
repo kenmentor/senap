@@ -189,37 +189,39 @@ export async function POST(req: Request) {  const me = await sessionUser();
     const fallback = templatePersona(businessName, category, tone, approach);
     const persona = await polishPersona(businessName, category, tone, approach, fallback);
 
-    // 3. Agent defaults for this owner (per-owner key, never the shared one).
-    const key = `default:${me.id}`;
-    await Agent.updateOne(
-      { key, ownerId: me.id },
-      {
-        $set: {
-          key,
-          ownerId: me.id,
-          name: businessName,
-          role: approach === "closer" ? "Sales closer" : "Sales guide",
-          personality: persona.personality,
-          greeting: persona.greeting,
-          acts: persona.acts,
-          neverDo: persona.neverDo,
-          days: days.length > 0 ? days : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-          open,
-          close,
-          control: { paused: false, readMessages: true, replyDM, replyGroups, statusImport: postStatus, catalogMirror: postStatus },
-          roles: {
-            salesperson: true,
-            support: true,
-            moderator: true,
-            personal_assistant: true,
-            store_manager: true,
-            marketing: promos,
-            admin: true,
-          },
-        },
-      },
-      { upsert: true },
-    );
+      // 3. Agent defaults for this owner (per-owner key, never the shared one).
+      // Write-through: identity/control/roles land on EVERY doc this owner
+      // has — per-line docs otherwise keep winning with stale voices (the
+      // split-identity bug: one line answering as two different shops).
+      const key = `default:${me.id}`;
+      const control = { paused: false, readMessages: true, replyDM, replyGroups, statusImport: postStatus, catalogMirror: postStatus };
+      const roles = {
+        salesperson: true,
+        support: true,
+        moderator: true,
+        personal_assistant: true,
+        store_manager: true,
+        marketing: promos,
+        admin: true,
+      };
+      const identity = {
+        name: businessName,
+        role: approach === "closer" ? "Sales closer" : "Sales guide",
+        personality: persona.personality,
+        greeting: persona.greeting,
+        acts: persona.acts,
+        neverDo: persona.neverDo,
+        days: days.length > 0 ? days : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+        open,
+        close,
+        control,
+        roles,
+      };
+      await Agent.updateOne({ key, ownerId: me.id }, { $set: { key, ownerId: me.id, ...identity } }, { upsert: true });
+      const synced = await Agent.updateMany({ ownerId: me.id, key: { $ne: key } }, { $set: identity }).catch(() => null);
+      if (synced && (synced as { modifiedCount?: number }).modifiedCount) {
+        console.log(`[api/onboarding] unified identity across ${(synced as { modifiedCount: number }).modifiedCount} line doc(s)`);
+      }
 
     return NextResponse.json({ ok: true, storeSlug, ai: persona !== fallback });
   } catch (e) {

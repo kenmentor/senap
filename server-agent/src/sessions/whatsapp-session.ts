@@ -2780,10 +2780,19 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         if (bucket) {
           let quick: string;
           if (bucket === "greet") {
-            const { loadPersona } = await import("./agent-tools/store.js");
-            quick =
-              (await loadPersona(this.userId).catch(() => null))?.greeting?.trim() ||
-              "Hello! How can I help you today?";
+            // One greeting per conversation — re-greeting every "how far"
+            // is the classic bot tell. If she already spoke in this chat
+            // recently, acknowledge briefly instead of restarting the intro.
+            const recent = this.histories.get(remoteJid)?.all().slice(-6) ?? [];
+            const greeted = recent.some((h) => h.role === "assistant");
+            if (greeted) {
+              quick = "How far! Wetin can I do for you?";
+            } else {
+              const { loadPersona } = await import("./agent-tools/store.js");
+              quick =
+                (await loadPersona(this.userId).catch(() => null))?.greeting?.trim() ||
+                "Hello! How can I help you today?";
+            }
           } else if (bucket === "thanks") {
             quick = "You're welcome! Anything else I can help with? 😊";
           } else {

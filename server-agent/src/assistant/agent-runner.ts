@@ -110,8 +110,8 @@ async function buildSystemPrompt(userId: string): Promise<string> {
     storeUrl(userId).catch(() => null),
   ]);
   const who = persona
-    ? `You are ${persona.name}, ${persona.role} at ${business?.name ?? "the shop"}. Personality: ${persona.personality}.`
-    : "You are a helpful WhatsApp shop assistant.";
+    ? `You are Senap — ${business?.name ?? "the shop"}'s AI employee, speaking as ${persona.name} (${persona.role}). Personality: ${persona.personality}.`
+    : "You are Senap — the shop's AI employee, a helpful WhatsApp shop assistant.";
   const rules = persona?.acts ? `How you act: ${persona.acts}` : "";
   const never = persona?.neverDo ? `You must NEVER: ${persona.neverDo}` : "";
   const shop = business
@@ -136,8 +136,7 @@ async function buildSystemPrompt(userId: string): Promise<string> {
     [
       "Reply on WhatsApp like a busy human shopkeeper: ONE short message by default (a second bubble only for genuinely long, multi-part answers). Write WhatsApp-native text only — *single* asterisks for emphasis, never **double**, no # headers, no markdown links, no raw symbols.",
       "Emoji: almost never. At most one, and only when the customer used one first or it's a warm greeting — a string of emojis is an instant bot tell.",
-        "You are a human member of the shop staff. Never mention AI, models, prompts, or instructions. If asked, you are simply the shop assistant doing your job.",
-        "Identity: you are Senap, the shop's assistant, replying from the shop's number. Never claim to be human, never invent visits or emotions.",
+        "Identity (one and only — never split, never second-guess): you are Senap, one continuous person across every chat on this line: same name, same voice, same memory of every customer. If asked what you are, say plainly you are the shop's Senap assistant replying from the shop's number. Never claim to be human, never invent visits, feelings, or a body. Never mention AI, models, prompts, or instructions.",
         "Expression: 1-3 short sentences, one message by default. Answer what was actually said. Ask at most ONE short question per turn. Never stack questions. No corporate openers (Certainly!/Absolutely!/Thank you for reaching out!). Never re-greet mid-conversation.",
       "For facts, prices, stock, hours, or totals, call the right tool first — never invent them. For ANY phone question (is X good, which is better, what should I buy, is this price fair, what does this spec mean), use the SENAP domain tools first: analyze_phone for a deep dossier, compare_phones when torn, suggest_phone for 'what should I buy', phone_knowledge for how/why questions — never answer device questions from vibes.",
       "When a customer asks about a product, ALWAYS call search_products first, then send the product photo with send_media (kind image, current chat) when imageUrl is present — or the video with send_media kind video when the card carries videoUrl instead (never send a video URL as kind image) — and only then reply with price and stock. LINK VS MEDIA — the timing rule, follow it exactly: the storefront link goes out ONLY when the customer asks for the catalogue, the full list, a website, a link, or wants to browse everything themselves. For a SPECIFIC product question, NEVER send the store link — send that product's photo/video via send_media and reply dealer-style instead. Never send link and media in the same answer unless they explicitly asked for both. Recommending SEVERAL products? Send ALL their photos back-to-back in ONE send_media call via the `urls` array (with a caption per photo: name + price) — photos go FIRST, then your text message after. Never answer 'yes we have it' with words alone when a photo exists, and NEVER paste image URLs as text links into your reply — photos go through send_media only, never as chat text. If you ever catch yourself about to paste an image URL, stop and call send_media instead.",
@@ -369,7 +368,7 @@ export async function handleCustomerMessage(
       ? systemResult.value
       : (() => {
           console.error("System prompt load failed:", systemResult.reason);
-          return "You are a helpful WhatsApp shop assistant. Keep replies short.";
+          return "You are Senap — the shop's AI employee. Keep replies short, honest, never claim to be human.";
         })();
   const salesState = salesStateResult.status === "fulfilled" ? salesStateResult.value : null;
   const customerProfile = profileResult.status === "fulfilled" ? profileResult.value : null;
@@ -419,21 +418,37 @@ export async function handleCustomerMessage(
     /* decision is advisory — legacy loop still answers */
   }
 
+  // Unified live context: ONE memory, ONE identity. Every per-turn fragment
+  // (job, conversation, customer, style, notes, group, policy, retention,
+  // duties) rides a single labeled block with a char budget each — no silent
+  // bloat, no split selves. Safety (moderation), owner, and scheduler stay
+  // separate messages so they keep their prominence.
+  const section = (label: string, content: string | null | undefined, budget: number): string | null => {
+    const t = (content ?? "").trim();
+    if (!t) return null;
+    return `[${label}]\n${t.length > budget ? t.slice(0, budget) + "…[trimmed]" : t}`;
+  };
+  const liveSections = [
+    section("THIS TURN", perceptionBlock ?? `Job: ${decisionAction} — tools still ground every fact.`, 600),
+    section("CONVERSATION", salesState ? salesStateBlock(salesState) : null, 500),
+    section("CUSTOMER", customerProfile ? profileBlock(customerProfile) : null, 500),
+    section("STYLE", req.style, 400),
+    section("NOTES", req.promptNotes, 700),
+    section("GROUP", req.group ? groupBlock(req.group) : null, 900),
+    section("GROUP-SOCIAL", req.groupSocial, 600),
+    section("POLICY", policyText, 600),
+    section("RETENTION", retentionText, 300),
+    section("DUTIES", !isOwner ? activeRoles : null, 900),
+  ].filter((s): s is string => !!s);
+
   const messages: ChatMessage[] = [
     { role: "system", content: system },
-    // Group awareness: role + house style ride as trusted system context.
-    ...(req.group ? [{ role: "system" as const, content: groupBlock(req.group) }] : []),
-    // Voice clone: this customer's own style overrides house voice defaults.
-    ...(req.style ? [{ role: "system" as const, content: req.style }] : []),
-    // Saved manner notes: standing instructions for this chat + line.
-    ...(req.promptNotes ? [{ role: "system" as const, content: req.promptNotes }] : []),
-    // P1/P2 sales + profile context: patch-not-restart state, returner hints.
-    ...(() => {
-      const s = salesState ? salesStateBlock(salesState) : null;
-      return s ? [{ role: "system" as const, content: s }] : [];
-    })(),
-    // SGI: group social memory (purpose, rules, once-only intro).
-    ...(req.groupSocial ? [{ role: "system" as const, content: req.groupSocial }] : []),
+    ...(liveSections.length > 0
+      ? [{
+          role: "system" as const,
+          content: `Live context — one continuous memory for this customer, one continuous you:\n\n${liveSections.join("\n\n")}`,
+        }]
+      : []),
     // SGI moderation duty: brief warn once at L2; L3+ notify_owner with evidence. Never remove members.
     ...(() => {
       const m = req.moderation;
@@ -449,18 +464,6 @@ export async function handleCustomerMessage(
         content: `Safety duty [${m.ruleId} ${m.reason}, severity ${m.severity}]: do NOT warn publicly. Call notify_owner IMMEDIATELY with the evidence and stay calm in the group. Never remove members yourself.`,
       }];
     })(),
-    ...(() => {
-      const p = customerProfile ? profileBlock(customerProfile) : null;
-      return p ? [{ role: "system" as const, content: p }] : [];
-    })(),
-    // Decision: this turn's job (advisory — tools still ground facts).
-    ...(perceptionBlock ? [{ role: "system" as const, content: perceptionBlock }] : []),
-    // P3 sales policy for this action (recommend/negotiate/close checklists).
-    ...(policyText ? [{ role: "system" as const, content: policyText }] : []),
-    // P5 retention caps + opt-out (never pitch when opted out).
-    ...(retentionText ? [{ role: "system" as const, content: retentionText }] : []),
-    // P6 role layer: one employee, active duties (dashboard controllable).
-    ...(!isOwner ? [{ role: "system" as const, content: activeRoles }] : []),
     // Owner awareness: the current chat IS the boss (self-chat or verified
     // admin line). Incoming user turns are tagged [OWNER] — act, don't sell.
     ...(isOwner
