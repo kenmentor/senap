@@ -127,6 +127,10 @@ function startReconciler(): void {
     if (!isLeader()) return; // standbys never touch sockets
     void reconcile().catch((err) => console.error("Reconcile failed:", err));
     void sessions.sweepAbandoned().catch((err) => console.error("Sweep failed:", err));
+    // Bounded collections: retire terminal jobs/reminders hourly (throttled inside).
+    void import("./sessions/hygiene.js")
+      .then((m) => m.sweepTerminalData())
+      .catch((err) => console.error("Hygiene sweep failed:", err));
     try {
       sessions.trimAll();
     } catch {
@@ -155,6 +159,7 @@ async function reconcile(): Promise<void> {
     return; // DB down — next tick
   }
   let revived = 0;
+  let unstuck = 0;
   for (const id of ids) {
     if (sessions.isParked(id)) continue;
     const s = sessions.getSession(id);
@@ -167,11 +172,28 @@ async function reconcile(): Promise<void> {
       console.log(`Reconcile: reviving session ${id}`);
       await startWithRetry(id, 2);
       revived++;
+    } else if (s.status === "starting") {
+      // A dial that never resolves (hung socket, lost callback) would wedge
+      // the line forever — the 60s tick is its safety net. startSession is
+      // idempotent while a dial is genuinely in flight, so a false positive
+      // costs one no-op, not a reconnect storm.
+      try {
+        const { isStaleStarting } = await import("./sessions/hygiene.js");
+        if (isStaleStarting(s.status, s.lastTouchedAt(), Date.now())) {
+          console.log(`Reconcile: session ${id} stuck in starting — retrying dial`);
+          await startWithRetry(id, 2);
+          unstuck++;
+        }
+      } catch {
+        /* next tick */
+      }
     }
     // status "logged_out" needs a fresh QR scan — left for the user on /dashboard/link.
   }
   const note =
-    revived === 0 ? `ok — ${ids.length} registered, all alive` : `ok — revived ${revived}/${ids.length}`;
+    revived === 0 && unstuck === 0
+      ? `ok — ${ids.length} registered, all alive`
+      : `ok — revived ${revived}/${ids.length}, unstuck ${unstuck}`;
   // Hourly heartbeat line: proves the process is alive for 2-week runs.
   const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
   setReconcile(note);

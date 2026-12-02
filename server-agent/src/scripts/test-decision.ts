@@ -156,5 +156,16 @@ check("manager floor 0.25", effectiveThreshold("manager", 0.1) === 0.25);
 check("explicit quieter wins", effectiveThreshold("active", 0.8) === 0.8);
 check("mode defaults quiet", normalizeMode(undefined) === "quiet" && normalizeMode("manager") === "manager");
 
+// 14. stability hygiene: stale dials + retention cutoff (pure, no DB)
+import { isStaleStarting, cutoffDate, TERMINAL_RETENTION_MS } from "../sessions/hygiene.js";
+{
+  const now = Date.now();
+  check("stale starting detected", isStaleStarting("starting", now - 6 * 60_000, now) === true);
+  check("fresh starting left alone", isStaleStarting("starting", now - 60_000, now) === false);
+  check("open never stale", isStaleStarting("open", now - 60 * 60_000, now) === false);
+  check("closed never stale-starting", isStaleStarting("closed", now - 60 * 60_000, now) === false);
+  check("cutoff is 30d back", now - cutoffDate(now).getTime() === TERMINAL_RETENTION_MS);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail > 0) process.exit(1);
