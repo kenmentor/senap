@@ -9,12 +9,10 @@ export const metadata: Metadata = {
   description:
     "Give your business an AI employee. Delegate work, manage customers and keep operations moving through natural conversation.",
   applicationName: "Senap",
-  appleWebApp: {
-    capable: true,
-    title: "Senap",
-    statusBarStyle: "black-translucent",
-  },
   formatDetection: { telephone: false },
+  other: {
+    "mobile-web-app-capable": "yes",
+  },
   icons: {
     icon: "/icons/icon-192.png",
     apple: "/icons/apple-touch-180.png",

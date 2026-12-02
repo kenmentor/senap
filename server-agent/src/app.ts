@@ -101,9 +101,21 @@ app.use(async (c, next) => {
   await next();
 });
 
-// Start (and create if needed) a session for a user
+// Start (and create if needed) a session for a user.
+// ?wait=0 returns immediately (status "starting") for dashboards behind a
+// short proxy timeout — a fresh Baileys dial + QR can take longer than 20s.
+// Poll GET /sessions/:userId (or /qr) afterwards; boot/reconciler paths
+// still await the full start.
 app.post("/sessions/:userId/start", async (c) => {
   const userId = c.req.param("userId");
+  const wait = c.req.query("wait");
+  if (wait === "0" || wait === "false") {
+    sessions.startSession(userId).catch((e) => {
+      console.warn(`[start] background start for ${userId} failed: ${e instanceof Error ? e.message : e}`);
+    });
+    const existing = sessions.getSession(userId);
+    return c.json({ started: true, ...(existing ? existing.getState() : { userId, status: "starting" }) });
+  }
   try {
     const session = await sessions.startSession(userId);
     return c.json({ started: true, ...session.getState() });

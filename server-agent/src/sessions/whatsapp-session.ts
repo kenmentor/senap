@@ -1,7 +1,9 @@
 import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
+  fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
+  type WAVersion,
 } from "@whiskeysockets/baileys";
 import type { Contact } from "@whiskeysockets/baileys";
 import { Boom } from "@hapi/boom";
@@ -10,6 +12,9 @@ import qrcode from "qrcode-terminal";
 import type { WAMessage } from "@whiskeysockets/baileys";
 import sendWithTyping from "./whatsapp-sender.js";
 import { prepareCustomerMessage } from "./message-skill.js";
+
+/** Live WA Web version for fresh dials (see dial()). Process-lifetime cache. */
+let cachedWaVersion: WAVersion | null = null;
 import { useMongoAuthState } from "./mongo-auth-state.js";
 import ConversationHistory from "./conversation-history.js";
 import { isChatAllowed } from "./chat-access.js";
@@ -1947,8 +1952,23 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     if (this.stopped || epoch !== this.epoch) return; // superseded while loading auth
     this.clearAuth = clearState;
 
+    // WhatsApp rejects stale client versions with 405 (Connection Failure)
+    // on EVERY dial — Baileys' baked default goes stale without warning, so
+    // resolve the live WA Web version on each fresh dial (cheap, cached per
+    // process; a restart picks up the next one).
+    try {
+      if (!cachedWaVersion) {
+        const { version } = await fetchLatestBaileysVersion();
+        cachedWaVersion = version;
+        console.log(`[wa] using WA Web v${version.join(".")}`);
+      }
+    } catch {
+      /* version lookup failed — fall back to Baileys' default */
+    }
+
     const sock = makeWASocket({
       logger: waLogger,
+      ...(cachedWaVersion ? { version: cachedWaVersion } : {}),
       auth: {
         creds: state.creds,
         // In-memory cache over Mongo (official Baileys perf pattern);
@@ -2068,6 +2088,13 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         if (mine) this.touchSession();
         const reason = lastDisconnect?.error;
         const reasonMsg = reason instanceof Error ? reason.message : String(reason ?? "unknown");
+        // Boom status code names the failure (401 logged out, 405 stale
+        // client/version, 409 replaced elsewhere, 5xx WhatsApp-side) — the
+        // message alone ("Connection Failure") never says which.
+        const reasonCode =
+          typeof (reason as { output?: { statusCode?: unknown } } | null)?.output?.statusCode === "number"
+            ? (reason as { output: { statusCode: number } }).output.statusCode
+            : null;
         const offline =
           /ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|network|timeout/i.test(reasonMsg);
         const conflicted = /conflict|replaced/i.test(reasonMsg);
@@ -2104,7 +2131,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             this.reconnectFailures += 1;
             const wait = Math.min(3000 * 2 ** (this.reconnectFailures - 1), 60_000);
             console.log(
-              `Session ${this.userId} closed (${offline ? "no internet/WhatsApp unreachable" : reasonMsg}) — retry ${this.reconnectFailures} in ${Math.round(wait / 1000)}s`,
+              `Session ${this.userId} closed (${offline ? "no internet/WhatsApp unreachable" : reasonMsg}${reasonCode !== null ? ` [code ${reasonCode}]` : ""}) — retry ${this.reconnectFailures} in ${Math.round(wait / 1000)}s`,
             );
             setTimeout(() => {
               if (this.stopped || epoch !== this.epoch) return;

@@ -269,7 +269,10 @@ export default function LinkPage() {
     setPhase("starting");
     await markStartedHere(id);
     try {
-      const res = await fetch(`/api/agent/sessions/${encodeURIComponent(id)}/start`, { method: "POST" });
+      // wait=0: the agent dials in the background (fresh Baileys dial + QR
+      // routinely exceeds the proxy timeout) — the poll loop below picks up
+      // the QR as soon as it exists.
+      const res = await fetch(`/api/agent/sessions/${encodeURIComponent(id)}/start?wait=0`, { method: "POST" });
       if (!res.ok) {
         if (res.status === 401) {
           router.push("/signin?next=/dashboard/link");
@@ -279,8 +282,16 @@ export default function LinkPage() {
         throw new Error(body.error ?? `Start failed (${res.status})`);
       }
       await fetchQr(id).catch(() => {});
+      // Fresh dials need a few seconds before the session (and its QR)
+      // exists — ignore early 404s, only treat persistent failure as error.
+      let misses = 0;
       pollRef.current = window.setInterval(() => {
-        fetchQr(id).catch((e) => {
+        fetchQr(id).then(() => { misses = 0; }).catch((e) => {
+          const transient = e instanceof Error && /Session was lost/i.test(e.message) && misses < 12;
+          if (transient) {
+            misses += 1;
+            return;
+          }
           setError(e instanceof Error ? e.message : "Lost connection to agent.");
           setPhase("error");
           stopPolling();
@@ -325,7 +336,7 @@ export default function LinkPage() {
     setPairCode(null);
     await markStartedHere(id);
     try {
-      const startRes = await fetch(`/api/agent/sessions/${encodeURIComponent(id)}/start`, { method: "POST" });
+      const startRes = await fetch(`/api/agent/sessions/${encodeURIComponent(id)}/start?wait=0`, { method: "POST" });
       if (!startRes.ok) {
         if (startRes.status === 401) {
           router.push("/signin?next=/dashboard/link");
