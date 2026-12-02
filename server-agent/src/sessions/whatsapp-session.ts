@@ -715,7 +715,9 @@ export class WhatsappSession {
     // Names that address the bot (persona, shop short name, LINE LABEL for
     // display-name @-mentions like "@Wifi Number (New)"). Members mention the
     // line by its Link-page label, often as plain text with no mention tag.
-    const names: string[] = [];
+    // "senap" is always an address — the product name never stops working,
+    // whatever the persona was renamed to.
+    const names: string[] = ["senap"];
     let aimRole = "";
     try {
       const { loadPersona, loadBusiness, lineLabelForLine } = await import("./agent-tools/store.js");

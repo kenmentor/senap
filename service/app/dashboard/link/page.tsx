@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import QRCode from "react-qr-code";
@@ -103,6 +103,13 @@ export default function LinkPage() {
   // on this tab. One tap claims them into this workspace.
   const [stray, setStray] = useState<{ userId: string; status: string; connected: boolean; me: string | null }[]>([]);
   const [claimBusy, setClaimBusy] = useState<string | null>(null);
+  // Derived live: a stray that now has a registry row stops showing,
+  // whatever path saved it (Done, Claim, relink) — no stale cards.
+  const knownIds = useMemo(
+    () => new Set(accounts.map((a) => engineIdOf(a).toLowerCase())),
+    [accounts],
+  );
+  const unlisted = stray.filter((s) => s.userId && !knownIds.has(s.userId.toLowerCase()));
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [pending, setPending] = useState<{ kind: "unlink" | "delete"; account: Account } | null>(null);
@@ -534,7 +541,7 @@ export default function LinkPage() {
       )}
 
       <div className="grid gap-3">
-        {stray.map((s) => (
+        {unlisted.map((s) => (
           <div key={s.userId} className="rounded-2xl p-4" style={{ border: "1px solid rgba(0,168,132,0.45)", background: "rgba(0,168,132,0.06)" }}>
             <div className="flex items-center gap-3">
               <span className="min-w-0 flex-1">

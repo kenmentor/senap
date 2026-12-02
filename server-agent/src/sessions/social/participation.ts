@@ -140,8 +140,10 @@ export function decideParticipation(
     if (isIncomplete(text)) {
       return { ...base, action: "WAIT", confidence: 0.75, relevance: 0.7, reason: "addressed-incomplete" };
     }
-    // Don't compete with a human already handling it.
-    if (signals.humanAnsweredJustBefore && intent !== "complaint" && intent !== "escalation") {
+    // Don't compete with a human already handling it — but a direct
+    // @mention or quote-reply is a summons, not background chatter: it beats
+    // the deference. Only name-text hits yield to the human.
+    if (signals.humanAnsweredJustBefore && !signals.mentionedMe && !signals.quotedMe && intent !== "complaint" && intent !== "escalation") {
       return { ...base, action: "OBSERVE", confidence: 0.65, relevance: 0.4, reason: "human-handling" };
     }
     return { ...base, action: "RESPOND", confidence: 0.9, relevance: 0.85, reason: "explicitly-addressed" };
