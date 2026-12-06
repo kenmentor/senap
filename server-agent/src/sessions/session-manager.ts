@@ -39,9 +39,9 @@ export default class SessionManager {
     return this.sessions.has(userId);
   }
 
-  async startSession(userId: string) {
+  async startSession(userId: string, opts?: { freshIntent?: boolean }) {
     const session = this.ensureSession(userId);
-    await session.start();
+    await session.start(undefined, opts);
     return session;
   }
 

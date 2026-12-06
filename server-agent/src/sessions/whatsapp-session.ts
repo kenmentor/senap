@@ -186,6 +186,40 @@ const MAX_LOGGED_PER_CHAT = 100;
 /** Baileys is extremely chatty at info level — keep warnings/errors only. */
 const waLogger = pino({ level: process.env.WA_LOG_LEVEL ?? "warn" });
 
+/**
+ * Wrap the Baileys logger so undecryptable inbound messages (Baileys logs
+ * `error in handling message` with a 428) increment a per-session counter
+ * instead of vanishing silently. Everything else delegates untouched
+ * (including child() — wrapped recursively so component loggers count too).
+ */
+function countingLogger(base: pino.Logger, onDecryptFail: () => void): pino.Logger {
+  const wrap = (log: pino.Logger): pino.Logger =>
+    new Proxy(log, {
+      get(t, prop, recv) {
+        if (prop === "error") {
+          return (...args: unknown[]) => {
+            try {
+              const o = args[0] as { error?: { output?: { statusCode?: unknown } } } | undefined;
+              const msg = typeof args[1] === "string" ? args[1] : "";
+              const code = (o as { error?: { output?: { statusCode?: unknown } } } | undefined)?.error?.output?.statusCode;
+              if (msg === "error in handling message" && (code === 428 || code === 515)) onDecryptFail();
+            } catch {
+              /* counting never breaks logging */
+            }
+            return (t as unknown as { error: (...a: unknown[]) => unknown }).error(...args);
+          };
+        }
+        if (prop === "child") {
+          return (...a: never[]) =>
+            wrap((t as unknown as { child: (...a: never[]) => pino.Logger }).child(...a));
+        }
+        const v = Reflect.get(t, prop, recv);
+        return typeof v === "function" ? (v as (...a: never[]) => unknown).bind(t) : v;
+      },
+    }) as pino.Logger;
+  return wrap(base);
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -456,6 +490,12 @@ export class WhatsappSession {
     return this.lastTouchAt;
   }
 
+  /** Epoch ms before which the reconciler must NOT force a redial (the QR
+   *  quiet-cycle timer owns the cadence until then). */
+  nextDialAt(): number {
+    return this.nextDialNotBefore;
+  }
+
   /** Consecutive failed (re)connects — drives the backoff so a dead network
    *  or WhatsApp outage retries patiently instead of spinning hot. */
   private reconnectFailures = 0;
@@ -464,6 +504,26 @@ export class WhatsappSession {
    *  is wrong — hammering redials risks a ban, so the storm breaker stretches
    *  the wait to 5 min and shouts in the logs instead of retrying hot. */
   private consecutive405 = 0;
+
+  /** True once this line has ever completed pairing (creds registered or an
+   *  OPEN seen). False = never linked: QR-timeout closes are "still waiting
+   *  for the first scan", not failures — quiet refresh cycles, no alarm. */
+  private everLinked = false;
+
+  /** Consecutive QR-ref exhaustions (408 "QR refs attempts ended") with no
+   *  scan. Drives the quiet refresh cadence: fast while a scanner may be
+   *  looking, slow when nobody is. Reset on OPEN or explicit Start. */
+  private qrExhaustions = 0;
+
+  /** Don't redial before this (set by the QR-exhaustion handler so the 60s
+   *  reconciler doesn't force a fast redial over a deliberate slow cycle). */
+  private nextDialNotBefore = 0;
+
+  /** Undecryptable inbound messages (Baileys 428 on @lid pkmsg). Baileys logs
+   *  and NACKs them before our pipeline ever sees them, so without a counter
+   *  they'd be silent drops. High counts = duplicate socket or stale keys. */
+  private decryptFailures = 0;
+  private lastDecryptFailAt = 0;
 
   /** WA Web version this socket dialled with — persisted as last-good only
    *  after a proven OPEN (never on fetch, so stale fetches can't poison it). */
@@ -1214,13 +1274,19 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
    * when a scan is needed). Never resolves "success" on a dead socket —
    * callers (boot, reconciler, dashboard) can trust a resolved promise.
    */
-  async start(timeoutMs = 90_000): Promise<void> {
+  async start(timeoutMs = 90_000, opts?: { freshIntent?: boolean }): Promise<void> {
     this.stopped = false;
     this.touchSession();
     const dialling = !!this.connectPromise && this.connectEpoch === this.epoch;
     if (this.status !== "open" && this.status !== "qr" && !dialling) {
       this.status = "starting";
       this.lastError = null;
+      // Explicit human intent (dashboard Start) restores fast QR cycles.
+      // Background revives (boot/reconciler) preserve the quiet cadence.
+      if (opts?.freshIntent) {
+        this.qrExhaustions = 0;
+        this.nextDialNotBefore = 0;
+      }
       try {
         await this.connectToWhatsApp(this.userId);
       } catch (err) {
@@ -1267,6 +1333,9 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     this.stopped = false;
     this.status = "starting";
     this.lastError = null;
+    // Pairing-code flow = active human linking — fast cycles, not quiet ones.
+    this.qrExhaustions = 0;
+    this.nextDialNotBefore = 0;
     this.touchSession();
     await this.connectToWhatsApp(this.userId);
   }
@@ -1443,9 +1512,13 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
       // Diagnostics: lets /health (and your pinger) tell HTTP-up apart from
       // WhatsApp-up. reconnectFailures>0 + old lastTouch = flapping socket.
       // streak405>=3 = version wave, redials parked 5 min — update the pin.
+      // awaitingScan = never linked, QR cycles are just waiting for a scan.
       reconnectFailures: this.reconnectFailures,
       streak405: this.consecutive405,
       waVersion: this.dialledVersion ? this.dialledVersion.join(".") : null,
+      awaitingScan: !this.everLinked && (this.status === "qr" || this.status === "starting" || (this.status === "closed" && this.qrExhaustions > 0)),
+      decryptFailures: this.decryptFailures,
+      lastDecryptFailAgeSec: this.lastDecryptFailAt === 0 ? null : Math.max(0, Math.round((Date.now() - this.lastDecryptFailAt) / 1000)),
       lastTouchAgeSec: Math.max(0, Math.round((Date.now() - this.lastTouchAt) / 1000)),
     };
   }
@@ -2236,6 +2309,8 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     const { state, saveCreds, clearState } = await useMongoAuthState(userId);
     if (this.stopped || epoch !== this.epoch) return; // superseded while loading auth
     this.clearAuth = clearState;
+    // Registered creds = this line paired before (survives restarts via Mongo).
+    if (state.creds.registered) this.everLinked = true;
 
     // WhatsApp rejects stale client versions with 405 (Connection Failure)
     // on EVERY dial — the baked default goes stale without warning, so
@@ -2248,8 +2323,18 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     else console.log(`Session ${userId} dialling with Baileys bundled default (source=default)`);
     this.dialledVersion = waVersion;
 
+    const dialEpoch = epoch;
     const sock = makeWASocket({
-      logger: waLogger,
+      logger: countingLogger(waLogger, () => {
+        if (this.epoch !== dialEpoch) return; // stale socket — not our problem
+        this.decryptFailures += 1;
+        this.lastDecryptFailAt = Date.now();
+        if (this.decryptFailures % 10 === 1) {
+          console.warn(
+            `Session ${this.userId} has ${this.decryptFailures} undecryptable inbound message(s) (Baileys 428) — senders' texts are dropped before the agent sees them. If this climbs, check for a second live agent process sharing this DB (ratchet divergence), or re-link the line.`,
+          );
+        }
+      }),
       ...(waVersion ? { version: waVersion } : {}),
       auth: {
         creds: state.creds,
@@ -2394,10 +2479,35 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           this.consecutive405 = 0;
         }
         const conflicted = /conflict|replaced/i.test(reasonMsg);
+        // QR refs exhausted = WhatsApp ran out of single-use QR codes and
+        // closed the dial because nobody scanned in time. For a NEVER-LINKED
+        // line this is "still waiting for the first scan", not a failure:
+        // refresh quietly on a slowing cadence instead of alarming retries.
+        const qrExhausted = reasonCode === 408 && /QR refs attempts ended/i.test(reasonMsg);
         if (!mine) {
           console.log(`Session ${this.userId} stale socket closed (${reasonMsg}) — ignoring`);
         } else if (!this.stopped) {
-          if (conflicted) {
+          if (qrExhausted && !this.everLinked) {
+            this.qrExhaustions += 1;
+            this.reconnectFailures += 1;
+            // 60s → 2m → 5m → 15m cap. Early cycles stay fast so a scanner
+            // mid-flow gets a fresh QR quickly; idle lines go quiet.
+            const wait = Math.min(60_000 * [1, 2, 5, 15][Math.min(this.qrExhaustions - 1, 3)], 15 * 60_000);
+            this.nextDialNotBefore = Date.now() + wait;
+            this.lastError = "Waiting for first scan — QR refreshes automatically. Scan it on the Link page.";
+            console.log(
+              `Session ${this.userId} still waiting for first scan (quiet QR cycle ${this.qrExhaustions}) — next QR in ${Math.round(wait / 1000)}s.`,
+            );
+            setTimeout(() => {
+              if (this.stopped || epoch !== this.epoch) return;
+              if (Date.now() < this.nextDialNotBefore) return;
+              this.connectToWhatsApp(this.userId).catch((err) => {
+                this.status = "closed";
+                this.lastError = err instanceof Error ? err.message : String(err);
+                console.error(`Session ${this.userId} reconnect failed:`, err);
+              });
+            }, wait);
+          } else if (conflicted) {
             // Another client with the same credentials took over — usually a
             // duplicate agent process (dev server + built server running at
             // once). Hammering reconnect just prolongs the fight: wait it out.
@@ -2452,6 +2562,9 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         this.status = "open";
         this.reconnectFailures = 0;
         this.consecutive405 = 0;
+        this.qrExhaustions = 0;
+        this.nextDialNotBefore = 0;
+        this.everLinked = true;
         this.touchSession();
         console.log(`Session ${this.userId} opened connection`);
         // Proven good: persist the dialled version as last-good so the next

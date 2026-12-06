@@ -11,7 +11,7 @@ import ConfirmDialog from "@/components/ui/confirm-dialog";
 
 type Account = { id: string; number: string; name: string; linkedAt: string; engineId?: string; unlinked?: boolean };
 type Phase = "idle" | "starting" | "waiting" | "connected" | "error";
-type EngineState = { status: string; connected: boolean };
+type EngineState = { status: string; connected: boolean; awaitingScan?: boolean; lastError?: string | null };
 
 const engineIdOf = (a: Account) => (a.engineId ?? a.number ?? "").trim();
 
@@ -20,6 +20,9 @@ function statusOf(a: Account, s: EngineState | undefined, serverUp: boolean): { 
   if (a.unlinked) return { word: "Unlinked", color: "#8a949b", pulse: false };
   if (!serverUp) return { word: "Server offline — retrying", color: "#8a949b", pulse: true };
   if (!s) return { word: "Starting…", color: "#8a949b", pulse: true };
+  // Never-linked lines cycle QR refs while nobody scans — that is waiting,
+  // not broken. Say so instead of "Offline".
+  if (s.awaitingScan) return { word: "Waiting for scan", color: "#e0a100", pulse: true };
   switch (s.status) {
     case "open":
       return { word: "Connected", color: "#00a884", pulse: false };
@@ -201,7 +204,7 @@ export default function LinkPage() {
             const res = await fetch(`/api/agent/sessions/${encodeURIComponent(id)}`);
             if (!res.ok) return;
             const data = await res.json();
-            next[id] = { status: data.status, connected: data.connected };
+            next[id] = { status: data.status, connected: data.connected, awaitingScan: data.awaitingScan === true };
             ok = true;
           } catch {
             /* keep last state */

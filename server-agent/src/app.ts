@@ -110,14 +110,14 @@ app.post("/sessions/:userId/start", async (c) => {
   const userId = c.req.param("userId");
   const wait = c.req.query("wait");
   if (wait === "0" || wait === "false") {
-    sessions.startSession(userId).catch((e) => {
+    sessions.startSession(userId, { freshIntent: true }).catch((e) => {
       console.warn(`[start] background start for ${userId} failed: ${e instanceof Error ? e.message : e}`);
     });
     const existing = sessions.getSession(userId);
     return c.json({ started: true, ...(existing ? existing.getState() : { userId, status: "starting" }) });
   }
   try {
-    const session = await sessions.startSession(userId);
+    const session = await sessions.startSession(userId, { freshIntent: true });
     return c.json({ started: true, ...session.getState() });
   } catch (e) {
     return c.json(

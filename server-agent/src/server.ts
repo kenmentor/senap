@@ -192,6 +192,9 @@ async function reconcile(): Promise<void> {
         sessions.prewarm(id);
         toRevive.push(id);
       } else if (s.status === "closed") {
+        // Quiet QR cycle owns the cadence until its timer fires — forcing a
+        // redial here would undo the slowdown and spam WhatsApp with dials.
+        if (s.nextDialAt() > Date.now()) continue;
         toRevive.push(id);
       } else if (s.status === "starting" && isStaleStarting(s.status, s.lastTouchedAt(), Date.now())) {
         toUnstuck.push(id);
