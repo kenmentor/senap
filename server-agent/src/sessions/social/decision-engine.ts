@@ -123,8 +123,9 @@ ANTI-BOT RULES (these are what humans notice — Turing-test studies: style 35%,
 - NEVER ask for what the context already shows (times, names, quoted text above). Use it.
 - One idea per reply. If the draft wants >60 words, it is factual: set needsTools=true.
 
-OUTPUT: exactly one JSON line, no other text:
-{"speak":true|false,"action":"RESPOND|INTERVENE|WAIT|OBSERVE|IGNORE","confidence":0-1,"draft":"...","needsTools":true|false,"tagSender":true|false,"quote":true|false,"tone":"short|warm|playful|firm|helpful","reason":"<8 words"}`;
+OUTPUT: exactly one JSON line, no other text. ALL 9 keys REQUIRED every time.
+FORBIDDEN key names (they break parsing — never use message/content/reply/text/silent):
+Example: {"speak":true,"action":"RESPOND","confidence":0.9,"draft":"How far! What can I do for you?","needsTools":false,"tagSender":false,"quote":false,"tone":"short","reason":"direct-mention"}`;
 
 function buildUser(input: DecisionInput): string {
   const lines = input.recent.slice(-5).map((m) => {
@@ -176,30 +177,58 @@ export function preGate(input: DecisionInput): SocialDecision | null {
   return null;
 }
 
+/** Factual = needs grounding, never a vibes-only draft: prices, stock,
+ *  orders, delivery, policy, specs, figures. Deterministic in code because
+ *  the model cannot be trusted with this switch (it once sent a stock claim
+ *  it never checked). */
+const FACTUAL_RE = /(price|cost|how much|stock|available|do you (have|sell)|deliver|order|pay|account|hour|open|close|discount|promo|location|address|size|colou?r|model|battery|ram|storage|\bgb\b|₦|NGN|\d[\d,]{3,})/i;
+
+function looksFactual(text: string, draft: string): boolean {
+  return FACTUAL_RE.test(text) || FACTUAL_RE.test(draft);
+}
+
+/**
+ * Strict contract: speak must be boolean, action must be a valid (or mapped)
+ * member, confidence a number, reason non-empty. Draft accepts the model's
+ * favorite wrong key names (message/content/reply) — everything else must
+ * match, or it returns null and the caller runs ONE repair retry.
+ */
 function parseLine(line: string): SocialDecision | null {
   try {
     const start = line.indexOf("{");
     const end = line.lastIndexOf("}");
     if (start < 0 || end <= start) return null;
     const o = JSON.parse(line.slice(start, end + 1)) as Record<string, unknown>;
-    const speak = o.speak === true;
-    const actionRaw = String(o.action ?? (speak ? "RESPOND" : "OBSERVE")).toUpperCase();
-    const action: SocialAction =
-      actionRaw === "RESPOND" || actionRaw === "INTERVENE" || actionRaw === "WAIT" || actionRaw === "OBSERVE" || actionRaw === "IGNORE"
-        ? actionRaw : speak ? "RESPOND" : "OBSERVE";
-    const confidence = Math.min(1, Math.max(0, Number(o.confidence ?? 0.5) || 0.5));
-    const draft = typeof o.draft === "string" ? o.draft.slice(0, 400).trim() : "";
-    const needsTools = o.needsTools === true;
-    const tagSender = o.tagSender === true;
-    const quote = o.quote === true;
+    if (typeof o.speak !== "boolean") return null;
+    const speak = o.speak;
+    const actionRaw = String(o.action ?? "").toUpperCase();
+    // Accept the model's most common alias; anything else unmapped is malformed.
+    const mapped = actionRaw === "REPLY" ? "RESPOND" : actionRaw === "SILENT" || actionRaw === "SILENCE" ? "OBSERVE" : actionRaw;
+    if (
+      mapped !== "RESPOND" && mapped !== "INTERVENE" && mapped !== "WAIT" &&
+      mapped !== "OBSERVE" && mapped !== "IGNORE"
+    ) {
+      return null;
+    }
+    const action: SocialAction = mapped;
+    if (typeof o.confidence !== "number" || !(o.confidence >= 0) || !(o.confidence <= 1)) return null;
+    const confidence = o.confidence;
+    const draftRaw = [o.draft, o.message, o.content, o.reply, o.text].find((v) => typeof v === "string") as string | undefined;
+    const draft = (draftRaw ?? "").slice(0, 400).trim();
+    if (typeof o.reason !== "string" || !o.reason.trim()) return null;
+    const reason = o.reason.trim().slice(0, 60);
     const toneRaw = String(o.tone ?? "short").toLowerCase();
     const tone: SocialDecision["tone"] =
       toneRaw === "warm" || toneRaw === "playful" || toneRaw === "firm" || toneRaw === "helpful" ? toneRaw : "short";
-    const reason = String(o.reason ?? "model").slice(0, 60);
+    const tagSender = o.tagSender === true && speak;
+    const quote = o.quote === true && speak;
+    // needsTools: explicit bool wins; otherwise infer factually (a spoken
+    // factual answer without tools is a hallucination risk → force the loop).
+    let needsTools = o.needsTools === true;
     // Hygiene: silent must carry no draft; spoken social must carry one.
     if (!speak) return { speak, action, confidence, draft: "", needsTools: false, tagSender: false, quote: false, tone, reason };
-    if (!needsTools && !draft) return null; // malformed — let fallback handle
-    return { speak, action, confidence, draft, needsTools, tagSender: tagSender && speak, quote, tone, reason };
+    if (!draft) return null; // spoken with nothing to say — malformed
+    return { speak, action, confidence, draft, needsTools, tagSender, quote, tone, reason };
   } catch {
     return null;
   }
@@ -257,25 +286,56 @@ async function fallback(input: DecisionInput): Promise<SocialDecision> {
  * degrades to the deterministic fallback so a model blip never mutes/never
  * spams the group.
  */
+const REPAIR_PROMPT =
+  "Your last reply broke the required JSON schema. Return ONLY this exact JSON object with ALL 9 keys and no other text or key names: " +
+  '{"speak":true|false,"action":"RESPOND|INTERVENE|WAIT|OBSERVE|IGNORE","confidence":0-1,"draft":"...","needsTools":true|false,"tagSender":true|false,"quote":true|false,"tone":"short|warm|playful|firm|helpful","reason":"<8 words"}';
+
+async function askBrain(input: DecisionInput, extra?: string): Promise<string> {
+  const res = await client.chat(
+    [
+      { role: "system", content: SYSTEM },
+      { role: "user", content: buildUser(input) },
+      ...(extra ? [{ role: "user" as const, content: extra }] : []),
+    ],
+    [],
+    { timeoutMs: 10_000, maxTokens: 320, reasoningEffort: "low" },
+  );
+  return (res.content ?? "").trim().split("\n")[0] ?? "";
+}
+
 export async function decideSocial(input: DecisionInput): Promise<SocialDecision> {
   const gate = preGate(input);
   if (gate) return gate;
+  const debug = process.env.SOCIAL_DEBUG === "1";
   try {
-    const res = await client.chat(
-      [
-        { role: "system", content: SYSTEM },
-        { role: "user", content: buildUser(input) },
-      ],
-      [],
-      { timeoutMs: 10_000, maxTokens: 220, reasoningEffort: "low" },
-    );
-    const line = (res.content ?? "").trim().split("\n")[0];
-    const parsed = parseLine(line ?? "");
+    const line = await askBrain(input);
+    // SOCIAL_DEBUG=1 dumps the raw verdict (input signals + model output) —
+    // the fastest way to see why a message was silenced. Safe for logs: no
+    // keys, just the classification exchange.
+    if (debug) {
+      console.log(`[social-brain:raw] signals=${JSON.stringify(buildUser(input)).slice(0, 500)}`);
+      console.log(`[social-brain:raw] model=${(line ?? "").slice(0, 400)}`);
+    }
+    let parsed = parseLine(line ?? "");
+    if (!parsed) {
+      // One repair retry: the schema is strict and small models fumble key
+      // names on the first pass. Costs one more cheap call, only on malformed.
+      const line2 = await askBrain(input, REPAIR_PROMPT).catch(() => "");
+      if (debug) console.log(`[social-brain:raw] repair=${(line2 ?? "").slice(0, 400)}`);
+      parsed = parseLine(line2 ?? "");
+      if (parsed) parsed = { ...parsed, reason: `repaired-${parsed.reason}` };
+    }
     if (parsed) {
-      // Long draft without tools = factual answer trying to sneak past
-      // grounding. Force the tool loop (the model still wrote the outline).
-      if (parsed.speak && !parsed.needsTools && parsed.draft.split(/\s+/).filter(Boolean).length > 60) {
-        return { ...parsed, needsTools: true, reason: `long-draft-${parsed.reason}` };
+      // Factual answers must NEVER go out as vibes-only drafts — a stock
+      // claim the loop never checked is a lie. Force the tool loop whenever
+      // the question or the draft smells factual (deterministic, not trusted
+      // to the model). Long drafts get the same treatment.
+      if (
+        parsed.speak && !parsed.needsTools &&
+        (looksFactual(input.text, parsed.draft) ||
+          parsed.draft.split(/\s+/).filter(Boolean).length > 60)
+      ) {
+        return { ...parsed, needsTools: true, reason: `ground-${parsed.reason}` };
       }
       // Caller bar still applies: below-threshold speech becomes OBSERVE unless
       // it's a direct summons (mention/quote) which always breaks through.
