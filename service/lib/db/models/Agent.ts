@@ -31,6 +31,8 @@ export interface AgentDoc extends Document {
     marketing?: boolean;
     admin?: boolean;
   };
+  /** Operating mode (Home → Agent mode). "companion" = quiet junior partner, "autonomous" = owns the line. Missing = autonomous (current behavior). */
+  mode?: string;
   /** Agent access switches (Home → Agent access). Missing = all on. */
   control?: {
     paused?: boolean;
@@ -63,6 +65,7 @@ const AgentSchema = new Schema<AgentDoc>(
     days: { type: [String], default: ["Mon", "Tue", "Wed", "Thu", "Fri"] },
     open: { type: String, default: "08:00" },
     close: { type: String, default: "21:00" },
+    mode: { type: String, default: undefined },
     roles: {
       type: {
         salesperson: Boolean,

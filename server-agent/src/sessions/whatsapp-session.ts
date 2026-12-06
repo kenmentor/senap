@@ -2769,6 +2769,17 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     const remoteJidAlt = args.remoteJidAlt ?? null;
     const mid = key.id ?? "";
     if (!mid) return;
+    // Operating mode, warmed early: the pre-queue react paths (stickers,
+    // laugh emoji) consult the cached mode so companion lines skip read
+    // receipts on things they merely acknowledge. Fail-open (autonomous).
+    let companionPre = false;
+    try {
+      const st = await import("./agent-tools/store.js");
+      companionPre = st.peekLineMode(this.userId) === "companion";
+      void st.loadPersona(this.userId).catch(() => null);
+    } catch {
+      /* autonomous */
+    }
     const ageMin = Math.max(0, (Date.now() - sentAt) / 60000);
     if (ageMin > 60 * 48) {
       console.log(`[inbound] "${remoteJid}" dropped: message is ${Math.round(ageMin / 60)}h old — never blast a reply days late.`);
@@ -2916,10 +2927,14 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         try {
           if (!alreadyLogged && rawForLog) this.logIncoming(remoteJid, rawForLog, `[${kind}]`, kind);
           this.rememberContact(remoteJid, pushName ?? undefined);
-          try {
-            await sock.readMessages([{ ...key, fromMe: false }]);
-          } catch {
-            /* receipts are cosmetic */
+          // Companion lines don't mark read on things they merely acknowledge —
+          // the single grey tick tells the owner it still needs human eyes.
+          if (!companionPre) {
+            try {
+              await sock.readMessages([{ ...key, fromMe: false }]);
+            } catch {
+              /* receipts are cosmetic */
+            }
           }
           if (!remoteJid.endsWith("@g.us") || quotedMeNow) await tapReact("😂");
           recordInbound(this.userId, remoteJid.endsWith("@g.us") ? "group" : selfChat ? "self" : "dm", kind, remoteJid.endsWith("@g.us") && !quotedMeNow ? "silent-group-sticker" : "reacted-sticker");
@@ -2967,10 +2982,12 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         try {
           if (!alreadyLogged && rawForLog) this.logIncoming(remoteJid, rawForLog, text, kind);
           this.rememberContact(remoteJid, pushName ?? undefined);
-          try {
-            await sock.readMessages([{ ...key, fromMe: false }]);
-          } catch {
-            /* receipts are cosmetic */
+          if (!companionPre) {
+            try {
+              await sock.readMessages([{ ...key, fromMe: false }]);
+            } catch {
+              /* receipts are cosmetic */
+            }
           }
           await tapReact(mirrorLaugh(text));
           recordInbound(this.userId, remoteJid.endsWith("@g.us") ? "group" : selfChat ? "self" : "dm", kind, "reacted-laugh");
@@ -3017,6 +3034,24 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         }
       } catch {
         /* selfChat alone still counts when DB is down */
+      }
+      // Operating mode (Home → Agent mode). Companion = quiet junior partner:
+      // defers to an active owner, skips read receipts unless replying,
+      // ignores non-business DMs. Autonomous = today's full behaviour.
+      let companion = companionPre;
+      let ownerDefer = false;
+      try {
+        const st = await import("./agent-tools/store.js");
+        if (isOwnerEarly) st.touchOwnerActive(this.userId, remoteJid);
+        const personaForMode = await st.loadPersona(this.userId).catch(() => null);
+        companion = st.lineMode(personaForMode) === "companion";
+        ownerDefer =
+          companion && !isOwnerEarly && st.ownerRecentlyActive(this.userId, remoteJid);
+        if (ownerDefer) {
+          console.log(`[companion] "${remoteJid}" deferred — owner active here recently, staying quiet and unread.`);
+        }
+      } catch {
+        /* fail open = autonomous */
       }
       // Tag group messages with the sender so the model knows WHO said what.
       // 1:1 owner messages carry [OWNER] so "recap", promos and stock
@@ -3238,7 +3273,10 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             subject: group.subject,
             members: group.members,
             mode,
-            threshold: bar,
+            // Companion is calmer: unaddressed chatter needs a higher bar.
+            // Direct address (@/quote/name-call) is unaffected (the summon
+            // exception inside decideSocial still breaks through).
+            threshold: bar + (companion && !mentionedMe && !quotedMe ? 0.1 : 0),
             rolesOn,
             mentionedMe,
             quotedMe,
@@ -3254,9 +3292,12 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           if (forceSpeak && !decision.speak) {
             console.log(`[social-brain] "${group.subject}" silent(${decision.action}:${decision.reason}) overridden by ${forceSpeak}`);
           }
-          const speak = decision.speak || !!forceSpeak;
+          // Companion defers to an active owner — except L3+ safety duties,
+          // which must still file their escalation (handled in the loop below).
+          const deferHere = ownerDefer && (!moderationForAgent || moderationForAgent.severity < 3);
+          const speak = (decision.speak || !!forceSpeak) && !deferHere;
           console.log(
-            `[social-brain] "${group.subject}" ${decision.action} conf=${decision.confidence} bar=${bar} tools=${decision.needsTools} tag=${tagJids.length > 0} quote=${decision.quote} -> ${speak ? "reply" : "silent"} (${decision.reason}${forceSpeak ? `+${forceSpeak}` : ""})`,
+            `[social-brain] "${group.subject}" ${decision.action} conf=${decision.confidence} bar=${bar} tools=${decision.needsTools} tag=${tagJids.length > 0} quote=${decision.quote} -> ${speak ? "reply" : "silent"} (${decision.reason}${forceSpeak ? `+${forceSpeak}` : ""}${deferHere ? "+owner-defer" : ""})`,
           );
           try {
             if (speak) recordSpeak(this.userId, remoteJid);
@@ -3265,11 +3306,12 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             /* stats best-effort */
           }
           if (!speak) {
-            recordInbound(this.userId, "group", kind, `silent-brain:${decision.action}:${decision.reason}`.slice(0, 90));
+            recordInbound(this.userId, "group", kind, deferHere ? "deferred-owner-present" : `silent-brain:${decision.action}:${decision.reason}`.slice(0, 90));
             await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
             // Rare acknowledgement so the bot doesn't look numb — much rarer
             // than before (dolls react to everything; humans mostly don't).
-            if (Math.random() < 0.08 && mid) {
+            // Companions stay fully silent: no ticks, no reactions.
+            if (Math.random() < 0.08 && mid && !companion) {
               try {
                 await psock.sendMessage(remoteJid, {
                   react: {
@@ -3347,6 +3389,29 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           }
         } catch {
           /* control unreadable — fail open, the reply path still applies */
+        }
+      }
+      // Companion owner-deferral: the owner is active in this chat, so the
+      // junior partner steps back entirely — no reply, no ticks. Safety
+      // escalations still file below (the loop is only skipped for public
+      // replies; owner DM commands bypass via isOwner above).
+      if (ownerDefer) {
+        console.log(`[companion] "${remoteJid}" deferred — owner active here recently, staying quiet and unread.`);
+        recordInbound(this.userId, isGroupChat ? "group" : isOwner ? "self" : "dm", kind, "deferred-owner-present");
+        await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
+        return;
+      }
+      // Companion DM filter: the minor user doesn't do personal chats. Only
+      // business (buying/factual) and small-talk openers get answered; the
+      // rest stays unread for the owner. Autonomous lines skip this entirely.
+      if (companion && !isOwner && !isGroupChat && kind === "text") {
+        const { looksLikeBuyer, looksFactual } = await import("./social/decision-engine.js");
+        const opener = smallTalkBucket(text) !== null;
+        if (!opener && !looksLikeBuyer(text) && !looksFactual(text, "")) {
+          console.log(`[companion] "${remoteJid}" personal DM ignored — left unread for the owner.`);
+          recordInbound(this.userId, "dm", kind, "dropped-companion-personal");
+          await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
+          return;
         }
       }
       // Small-talk fast path: greetings / thanks / goodbyes in a 1:1

@@ -61,6 +61,8 @@ export async function PUT(req: Request) {
     ] as const;
     const patch: Record<string, unknown> = {};
     for (const k of allowed) if (b[k] !== undefined) patch[k] = b[k];
+    // Operating mode: strict allowlist so only the two real modes persist.
+    if (b.mode === "companion" || b.mode === "autonomous") patch.mode = b.mode;
     // Employee duties (P6 role layer): only known boolean keys.
     if (b.roles && typeof b.roles === "object") {
       const src = b.roles as Record<string, unknown>;

@@ -64,6 +64,7 @@ interface AgentRow {
   days: string[];
   open: string;
   close: string;
+  mode?: unknown;
   control?: AgentControl;
   roles?: Record<string, unknown>;
 }
@@ -315,7 +316,45 @@ export interface AssistantPersona {
   days: string[];
   open: string;
   close: string;
+  /** Operating mode. Missing/anything-else = autonomous (current behavior). */
+  mode: "companion" | "autonomous";
   control: AgentControl;
+}
+
+/** Operating mode for a line (Home → Agent mode). Defaults to autonomous so
+ *  existing lines behave exactly as before until the owner opts in. */
+export function lineMode(persona: { mode?: unknown } | null): "companion" | "autonomous" {
+  return (persona as { mode?: unknown } | null)?.mode === "companion" ? "companion" : "autonomous";
+}
+
+const modeCache = new Map<string, { at: number; value: "companion" | "autonomous" }>();
+
+/** Cached line mode for hot paths (read receipts). 60s TTL, fail-open to
+ *  autonomous so a DB blip never changes behaviour, only delays a toggle. */
+export function peekLineMode(userId: string): "companion" | "autonomous" | null {
+  const hit = modeCache.get(userId);
+  if (hit && Date.now() - hit.at < CONFIG_TTL_MS) return hit.value;
+  return null;
+}
+
+export function rememberLineMode(userId: string, mode: "companion" | "autonomous"): void {
+  if (modeCache.size > 500) modeCache.clear();
+  modeCache.set(userId, { at: Date.now(), value: mode });
+}
+
+/** Owner presence per chat: last time the owner visibly acted here
+ *  (own chat message or owner-JID message). Drives companion deferral. */
+const ownerActiveAt = new Map<string, number>();
+
+export function touchOwnerActive(userId: string, chatJid: string): void {
+  if (ownerActiveAt.size > 2000) ownerActiveAt.clear();
+  ownerActiveAt.set(`${userId}::${chatJid}`, Date.now());
+}
+
+/** True when the owner acted in this chat within the window (default 30m). */
+export function ownerRecentlyActive(userId: string, chatJid: string, windowMs = 30 * 60_000): boolean {
+  const at = ownerActiveAt.get(`${userId}::${chatJid}`) ?? 0;
+  return Date.now() - at < windowMs;
 }
 
 /** Schedule gate: true when the line is inside its active days + hours.
@@ -531,6 +570,7 @@ export async function loadPersona(userId?: string): Promise<AssistantPersona | n
   const value = await loadPersonaFresh(userId);
   if (personaCache.size > 500) personaCache.clear();
   personaCache.set(key, { at: Date.now(), value });
+  if (key) rememberLineMode(key, lineMode(value));
   return value;
 }
 
@@ -564,6 +604,7 @@ async function loadPersonaFresh(userId?: string): Promise<AssistantPersona | nul
     days: doc.days ?? [],
     open: doc.open,
     close: doc.close,
+    mode: lineMode(doc as { mode?: unknown }),
     control: normalizeControl((doc as { control?: unknown }).control),
   };
 }

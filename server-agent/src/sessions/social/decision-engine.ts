@@ -193,7 +193,7 @@ export function looksFactual(text: string, draft: string): boolean {
   return FACTUAL_RE.test(text) || FACTUAL_RE.test(draft);
 }
 
-function looksLikeBuyer(text: string): boolean {
+export function looksLikeBuyer(text: string): boolean {
   return BUY_RE.test(text ?? "");
 }
 

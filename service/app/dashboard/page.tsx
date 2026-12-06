@@ -100,57 +100,100 @@ function HomeSection({
   );
 }
 
-/** Agent mode switch — Companion vs Autonomous, side by side, one button style.
- *  Selection only for now (persisted locally); what each mode does lands next. */
+/** Agent mode switch — Companion vs Autonomous, side by side, no wrapper chrome.
+ *  Persists per line via /api/agent (the agent reads the same doc). Companion
+ *  is the quiet junior partner; autonomous owns the line. */
 type AgentMode = "companion" | "autonomous";
 function ModeSwitch() {
-  const [mode, setMode] = useState<AgentMode>(() => {
-    if (typeof window === "undefined") return "companion";
-    try {
-      const v = window.localStorage.getItem("dashboard-agent-mode");
-      return v === "autonomous" ? "autonomous" : "companion";
-    } catch {
-      return "companion";
-    }
-  });
-  const pick = (m: AgentMode) => {
+  const [mode, setMode] = useState<AgentMode>("autonomous");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const aRes = await fetch("/api/accounts");
+        if (!aRes.ok) return;
+        const list: { engineId?: string; number?: string }[] = await aRes.json();
+        const ids = list.map((a) => String(a.engineId ?? a.number ?? "").trim()).filter(Boolean);
+        if (cancelled || ids.length === 0) return;
+        const gRes = await fetch(`/api/agent?userId=${encodeURIComponent(ids[0])}`);
+        if (!gRes.ok) return;
+        const doc = await gRes.json();
+        if (!cancelled && (doc?.mode === "companion" || doc?.mode === "autonomous")) {
+          setMode(doc.mode as AgentMode);
+        }
+      } catch {
+        /* offline — autonomous default stands */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const pick = async (m: AgentMode) => {
+    if (m === mode || saving) return;
     setMode(m);
+    setSaving(true);
     try {
-      window.localStorage.setItem("dashboard-agent-mode", m);
+      const aRes = await fetch("/api/accounts");
+      const list: { engineId?: string; number?: string }[] = aRes.ok ? await aRes.json() : [];
+      const ids = list.map((a) => String(a.engineId ?? a.number ?? "").trim()).filter(Boolean);
+      await Promise.all(
+        ids.map((id) =>
+          fetch("/api/agent", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ userId: id, mode: m }),
+          }).catch(() => null),
+        ),
+      );
     } catch {
-      /* ignore */
+      /* offline — the tap still previews locally */
+    } finally {
+      setSaving(false);
     }
   };
+
   const modes: { id: AgentMode; label: string; sub: string; icon: LucideIcon }[] = [
-    { id: "companion", label: "Companion mode", sub: "Checks with you before acting", icon: Handshake },
-    { id: "autonomous", label: "Autonomous mode", sub: "Acts on its own within your rules", icon: Bot },
+    { id: "companion", label: "Companion", sub: "Beside you, never in front", icon: Handshake },
+    { id: "autonomous", label: "Autonomous", sub: "Owns the line for you", icon: Bot },
   ];
   return (
-    <section aria-label="Agent mode" className="overflow-hidden rounded-3xl px-4 py-4 sm:px-5" style={{ background: "rgba(0,0,0,0.35)", border: "1px solid rgba(255,255,255,0.09)", backdropFilter: "blur(14px)", WebkitBackdropFilter: "blur(14px)" }}>
-      <h2 className="px-1 text-[15px] font-bold" style={{ color: "#fff" }}>How should Senap work?</h2>
-      <div className="mt-3 grid grid-cols-2 gap-2.5">
-        {modes.map((m) => {
-          const Icon = m.icon;
-          const on = mode === m.id;
-          return (
-            <button
-              key={m.id}
-              onClick={() => pick(m.id)}
-              aria-pressed={on}
-              className="flex min-h-[84px] flex-col items-start justify-center gap-1 rounded-2xl px-4 py-3 text-left transition active:scale-[0.98]"
-              style={on
-                ? { background: "#00a884", color: "#04241d" }
-                : { background: "rgba(255,255,255,0.05)", color: "#e9edef", border: "1px solid rgba(255,255,255,0.1)" }
-              }
+    <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="Agent mode">
+      {modes.map((m) => {
+        const Icon = m.icon;
+        const on = mode === m.id;
+        return (
+          <button
+            key={m.id}
+            onClick={() => void pick(m.id)}
+            aria-pressed={on}
+            disabled={saving}
+            className="relative flex min-h-[108px] flex-col items-start justify-center gap-1.5 overflow-hidden rounded-2xl px-4 py-3.5 text-left transition active:scale-[0.98] disabled:opacity-70"
+            style={on
+              ? { background: "#00a884", color: "#04241d", boxShadow: "0 8px 28px rgba(0,168,132,0.28)" }
+              : { background: "rgba(255,255,255,0.045)", color: "#e9edef", border: "1px solid rgba(255,255,255,0.1)" }
+            }
+          >
+            <span
+              className="flex h-10 w-10 items-center justify-center rounded-xl"
+              style={on ? { background: "rgba(4,36,29,0.14)" } : { background: "rgba(0,168,132,0.13)" }}
             >
-              <Icon size={20} strokeWidth={2.25} style={{ color: on ? "#04241d" : "#00d19f" }} />
-              <span className="text-[13.5px] font-bold leading-tight">{m.label}</span>
-              <span className="text-[12px] leading-snug" style={{ color: on ? "rgba(4,36,29,0.75)" : "#8a949b" }}>{m.sub}</span>
-            </button>
-          );
-        })}
-      </div>
-    </section>
+              <Icon size={21} strokeWidth={2.25} style={{ color: on ? "#04241d" : "#00d19f" }} />
+            </span>
+            <span className="text-[14.5px] font-extrabold leading-tight">{m.label}</span>
+            <span className="text-[12px] leading-snug" style={{ color: on ? "rgba(4,36,29,0.78)" : "#8a949b" }}>{m.sub}</span>
+            {on && (
+              <span className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full" style={{ background: "#04241d" }} aria-hidden>
+                <Check size={12} strokeWidth={3.5} style={{ color: "#00a884" }} />
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -626,6 +669,9 @@ export default function DashboardHome() {
         </button>
       </div>
       )}
+      {/* 0 — AGENT MODE first: companion vs autonomous, side by side */}
+      {hasLine && <ModeSwitch />}
+
       {/* 0 — DOWNLOAD THE APP (signed-in owners only, never on the store) */}
       <InstallApp />
 
@@ -725,9 +771,6 @@ export default function DashboardHome() {
 
       {/* 1 — AGENT ACCESS (only once a line exists; it controls that line) */}
       {hasLine && <AgentAccess />}
-
-      {/* 1b — AGENT MODE: companion vs autonomous, side by side */}
-      {hasLine && <ModeSwitch />}
 
       {/* 2 — NEEDS YOUR ATTENTION: alerts + lined up + restocks */}
       {hasLine && (
