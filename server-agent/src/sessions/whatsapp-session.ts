@@ -2747,7 +2747,10 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     const mid = key.id ?? "";
     if (!mid) return;
     const ageMin = Math.max(0, (Date.now() - sentAt) / 60000);
-    if (ageMin > 60 * 48) return; // ancient — never blast a reply days late.
+    if (ageMin > 60 * 48) {
+      console.log(`[inbound] "${remoteJid}" dropped: message is ${Math.round(ageMin / 60)}h old — never blast a reply days late.`);
+      return; // ancient — never blast a reply days late.
+    }
 
     // The line's own chat ("Message yourself") is the owner's private line.
     // Computed once, used by the STOP check, the access gate, and owner gating.
@@ -2800,18 +2803,16 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     // Access gate FIRST: blacklisted / non-whitelisted chats are dropped
     // entirely — no history, no log, no AI, no reply. Just dropped.
     if (!selfChat && !(await isChatAllowed(this.userId, remoteJid))) {
-      // Groups get a visible log line: a silent access drop looks exactly
-      // like "the bot is numb", and this tells us which list blocked it.
-      if (remoteJid.endsWith("@g.us")) {
-        const why = await import("./chat-access.js").then((m) => m.accessWhy(this.userId, remoteJid)).catch(() => null);
-        const detail =
-          why?.reason === "blacklisted"
-            ? "it is on the BLOCK list (remove it on the Link page, or someone typed STOP here)"
-            : why?.reason === "not-whitelisted"
-              ? "the line is in EXCLUSIVE (allow-list) mode and this group is not whitelisted"
-              : "the access check hit a DB error (fail-closed)";
-        console.log(`[group-gate] "${remoteJid}" dropped by access gate: ${detail} — no reply attempted.`);
-      }
+      // Any silent access drop looks exactly like "the bot is numb" — always
+      // log which list blocked it, groups and 1:1 alike.
+      const why = await import("./chat-access.js").then((m) => m.accessWhy(this.userId, remoteJid)).catch(() => null);
+      const detail =
+        why?.reason === "blacklisted"
+          ? "it is on the BLOCK list (remove it on the Link page, or someone typed STOP here)"
+          : why?.reason === "not-whitelisted"
+            ? "the line is in EXCLUSIVE (allow-list) mode and this chat is not whitelisted"
+            : "the access check hit a DB error (fail-closed)";
+      console.log(`[access-gate] "${remoteJid}" dropped: ${detail} — no reply attempted.`);
       return;
     }
 

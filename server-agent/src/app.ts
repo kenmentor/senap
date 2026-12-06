@@ -67,11 +67,22 @@ app.get("/health", async (c) => {
   } catch {
     /* optional */
   }
+  // Model providers (labels carry key suffixes only, never keys). Empty here
+  // means EVERY text reply goes silent while reactions keep working — the
+  // classic "bot is numb" false alarm.
+  let models: string[] = [];
+  try {
+    const { default: AiClient } = await import("./assistant/ai-client.js");
+    models = AiClient.providers();
+  } catch {
+    /* optional */
+  }
   return c.json({
     status: "ok",
     role,
     instance: INSTANCE_ID,
    mongo: mongoose.connection.readyState === 1 ? "up" : "down",
+    models,
     sessions: states.length,
     connected: states.filter((s) => s.connected).length,
     states,
