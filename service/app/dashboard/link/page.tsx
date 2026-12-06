@@ -72,11 +72,29 @@ const COUNTRY_CODES = [
 
 function normalizePhone(cc: string, raw: string): string {
   let d = raw.replace(/\D/g, "");
-  if (d.startsWith("00")) d = d.slice(2);
+  // IDD prefix (00…) is not part of the number.
+  while (d.startsWith("00")) d = d.slice(2);
   if (!d) return "";
+  // Country code present but trunk zero kept (e.g. 234080…): drop the zero.
+  // This is the classic "number might be wrong" cause — WhatsApp codes are
+  // issued for the exact digits, trunk zero included or not matters.
+  if (d.startsWith(cc)) {
+    const rest = d.slice(cc.length);
+    if (rest.startsWith("0") && rest.length >= 9) return cc + rest.slice(1);
+    return d;
+  }
   if (d.startsWith("0")) return cc + d.slice(1);
-  if (!d.startsWith(cc) && d.length <= 10) return cc + d;
+  if (d.length <= 10) return cc + d;
   return d;
+}
+
+/** Pretty "2348012345678" + cc "234" -> "+234 801 234 5678" for the confirm line. */
+function prettyPhone(cc: string, digits: string): string {
+  const d = (digits ?? "").replace(/\D/g, "");
+  if (!d) return "";
+  const rest = d.startsWith(cc) ? d.slice(cc.length) : d;
+  const grouped = rest.replace(/(\d{3})(?=\d)/g, "$1 ").trim();
+  return `+${cc}${grouped ? ` ${grouped}` : ""}`;
 }
 
 export default function LinkPage() {
@@ -643,6 +661,12 @@ export default function LinkPage() {
                       </select>
                       <input value={phone} onChange={(e) => setPhone(e.target.value.replace(/[^\d ]/g, ""))} placeholder="801 234 5678" inputMode="tel" autoComplete="tel" className="min-w-0 flex-1 rounded-xl px-3.5 text-[15px] outline-none" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", color: "#e9edef", height: 48 }} />
                     </span>
+                    {normalizePhone(cc, phone).length >= 8 ? (
+                      <p className="mt-2 text-center text-[12px] leading-relaxed" style={{ color: "#8a949b" }}>
+                        Linking <b style={{ color: "#e9edef" }}>{prettyPhone(cc, normalizePhone(cc, phone))}</b> — this must be
+                        the exact number on the phone you&apos;re linking. Wrong one? Fix it above first.
+                      </p>
+                    ) : null}
                     {pairCode ? (
                       <button onClick={copyCode} title="Tap to copy" className="mt-3 flex w-full items-center justify-center gap-2.5 rounded-2xl py-5 transition active:scale-[0.99]" style={{ background: "rgba(0,168,132,0.08)", border: "1px dashed rgba(0,168,132,0.5)" }}>
                         <span className="font-mono text-[30px] font-bold tracking-[0.18em]" style={{ color: "#00d19f" }}>
@@ -662,6 +686,12 @@ export default function LinkPage() {
                       <li>2. On your phone: WhatsApp → Settings → Linked devices → Link a device → “Link with phone number instead”.</li>
                       <li>3. Type the code above into your phone.</li>
                     </ol>
+                    {pairCode ? (
+                      <p className="mt-2 text-center text-[12px] leading-relaxed" style={{ color: "#636c73" }}>
+                        Type it immediately — codes expire in minutes. Phone says the number is wrong? The digits above
+                        don&apos;t match that phone: fix the number, then tap <b>New code</b>.
+                      </p>
+                    ) : null}
                   </>
                 )}
               </div>
@@ -689,9 +719,14 @@ export default function LinkPage() {
                 </button>
               ) : mode === "code" ? (
                 pairCode ? (
-                  <button onClick={confirmLinked} disabled={confirmBusy} className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl text-[15px] font-semibold transition active:scale-[0.99] disabled:opacity-50" style={{ background: "#00a884", color: "#04241d" }}>
-                    {confirmBusy ? "Saving…" : <>I typed the code — Done <ArrowRight size={16} strokeWidth={2.5} /></>}
-                  </button>
+                  <>
+                    <button onClick={confirmLinked} disabled={confirmBusy || pairBusy} className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl text-[15px] font-semibold transition active:scale-[0.99] disabled:opacity-50" style={{ background: "#00a884", color: "#04241d" }}>
+                      {confirmBusy ? "Saving…" : <>I typed the code — Done <ArrowRight size={16} strokeWidth={2.5} /></>}
+                    </button>
+                    <button onClick={requestPairCode} disabled={pairBusy || confirmBusy} className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl text-[13px] font-medium transition active:bg-white/10 disabled:opacity-50" style={{ border: "1px solid rgba(255,255,255,0.1)", color: "#aebac1" }}>
+                      <RefreshCw size={14} className={pairBusy ? "animate-spin" : ""} /> {pairBusy ? "Getting a fresh code…" : "New code"}
+                    </button>
+                  </>
                 ) : (
                   <button onClick={requestPairCode} disabled={pairBusy} className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl text-[15px] font-semibold transition active:scale-[0.99] disabled:opacity-50" style={{ background: "#00a884", color: "#04241d" }}>
                     <KeyRound size={16} strokeWidth={2.5} /> {pairBusy ? "Getting code…" : "Get code"}

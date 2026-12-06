@@ -111,7 +111,7 @@ export async function tryAcquireLeadership(): Promise<boolean> {
           heartbeatAt: new Date(),
         },
       },
-      { new: true },
+      { returnDocument: "after" },
     );
     weAreLeader = !!res;
     return weAreLeader;

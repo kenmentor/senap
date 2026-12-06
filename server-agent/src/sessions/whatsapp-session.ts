@@ -66,50 +66,91 @@ async function saveVersionToDb(v: WAVersion): Promise<void> {
 }
 
 /**
- * Resolve the WA Web version WhatsApp currently accepts. Order:
- * memory → Mongo (fast, no HTTP, survives restarts) → live web.whatsapp.com
- * → Baileys manifest → library default. A Mongo hit dials immediately and
- * refreshes live in the background for next time; a 405 clears both.
+ * Pinned known-good WA Web version (verified live 2026-12-06: client_revision
+ * 1057578925). Used when web.whatsapp.com is unreachable from the server AND
+ * no proven last-good version exists. WhatsApp waves move this forward every
+ * few weeks — when 405s return, refresh this pin from web.whatsapp.com/sw.js
+ * (`client_revision`) and redeploy. The Mongo last-good row (written only on
+ * a proven OPEN) normally makes the pin unnecessary.
  */
-async function resolveWaVersion(): Promise<WAVersion | null> {
-  if (cachedWaVersion) return cachedWaVersion;
+const PINNED_WA_VERSION: WAVersion = [2, 3000, 1057578925];
+
+/**
+ * Operator hotfix (community pattern, Baileys #2485): `WA_VERSION=2,3000,1057578925`
+ * on the agent service overrides everything — no code change, just a Render
+ * env edit + redeploy. Validated strictly; garbage falls through to the chain.
+ */
+function envPinnedVersion(): WAVersion | null {
+  const raw = (process.env.WA_VERSION ?? "").trim();
+  if (!raw) return null;
+  const parts = raw.split(",").map((s) => Number(s.trim()));
+  if (parts.length === 3 && parts.every((n) => Number.isInteger(n) && n > 0)) {
+    return parts as WAVersion;
+  }
+  console.warn(`[wa] ignoring malformed WA_VERSION=${raw} (want "2,3000,1057578925")`);
+  return null;
+}
+
+/**
+ * Resolve the WA Web version WhatsApp currently accepts. Order:
+ * memory → Mongo last-GOOD (proven by a real OPEN, survives restarts) →
+ * live web.whatsapp.com → pinned constant → Baileys manifest → library
+ * default. Fetched-but-unproven versions are NEVER persisted — the DB row is
+ * written only on a proven connection, so a stale fetch can't poison every
+ * future cold start. A 405 clears memory + DB so the next dial refetches.
+ */
+async function resolveWaVersion(): Promise<{ version: WAVersion | null; source: string }> {
+  // Operator override first — instant hotfix path during a wave.
+  const env = envPinnedVersion();
+  if (env) {
+    cachedWaVersion = env;
+    console.log(`[wa] using WA Web v${env.join(".")} (source=env WA_VERSION)`);
+    return { version: env, source: "env" };
+  }
+  if (cachedWaVersion) return { version: cachedWaVersion, source: "memory" };
   const fromDb = await loadVersionFromDb().catch(() => null);
   if (fromDb) {
     cachedWaVersion = fromDb;
-    console.log(`[wa] using cached WA Web v${fromDb.join(".")} (db)`);
-    // Refresh live in background so the next cold start isn't stale.
+    console.log(`[wa] using last-good WA Web v${fromDb.join(".")} (source=db)`);
+    // Refresh memory live in background (never the DB — unproven).
     void withTimeout(fetchLatestWaWebVersion(), WA_VERSION_TIMEOUT_MS, "wa-version")
       .then((live) => {
         if (live?.isLatest && Array.isArray(live.version)) {
           cachedWaVersion = live.version;
-          void saveVersionToDb(live.version);
         }
       })
       .catch(() => {});
-    return cachedWaVersion;
+    return { version: cachedWaVersion, source: "db" };
   }
   try {
     const live = await withTimeout(fetchLatestWaWebVersion(), WA_VERSION_TIMEOUT_MS, "wa-version");
     if (live.isLatest) {
       cachedWaVersion = live.version;
-      console.log(`[wa] using live WA Web v${live.version.join(".")}`);
-      void saveVersionToDb(live.version);
-      return cachedWaVersion;
+      console.log(`[wa] using live WA Web v${live.version.join(".")} (source=live sw.js)`);
+      return { version: cachedWaVersion, source: "live" };
     }
-    console.warn("[wa] live version lookup not latest — trying manifest");
+    console.warn("[wa] live version lookup not latest — trying pinned");
   } catch {
-    console.warn("[wa] live version lookup failed — trying manifest");
+    console.warn("[wa] live version lookup failed — trying pinned");
   }
-  try {
-    const { version } = await withTimeout(fetchLatestBaileysVersion(), WA_VERSION_TIMEOUT_MS, "baileys-manifest");
-    cachedWaVersion = version;
-    console.log(`[wa] using manifest WA Web v${version.join(".")}`);
-    void saveVersionToDb(version);
-    return cachedWaVersion;
-  } catch {
-    console.warn("[wa] manifest version lookup failed — using library default");
-    return null;
-  }
+  // Pinned before manifest: the Baileys manifest lags reality and has caused
+  // 405 waves; the pin is a fresher human-verified value.
+  cachedWaVersion = [...PINNED_WA_VERSION] as WAVersion;
+  console.log(`[wa] using pinned WA Web v${cachedWaVersion.join(".")} (source=pinned constant)`);
+  // Kick off a manifest refresh for NEXT time (never blocks this dial).
+  void withTimeout(fetchLatestBaileysVersion(), WA_VERSION_TIMEOUT_MS, "baileys-manifest")
+    .then(({ version }) => {
+      if (Array.isArray(version)) {
+        const [a, b, c] = (cachedWaVersion ?? PINNED_WA_VERSION) as number[];
+        const [x, y, z] = version as number[];
+        if (x > a || (x === a && (y > b || (y === b && z > c)))) {
+          cachedWaVersion = version;
+          console.log(`[wa] manifest is newer — next dial uses v${version.join(".")} (source=manifest)`);
+        }
+      }
+    })
+    .catch(() => {});
+  return { version: cachedWaVersion, source: "pinned" };
 }
 
 /** Drop the cached WA version so the next dial refetches (used after a 405). */
@@ -202,6 +243,26 @@ function smallTalkBucket(text: string): "greet" | "thanks" | "bye" | null {
   if (/^(thanks|thank ?you|thx|tnx|appreciated|god bless( you)?)$/.test(low)) return "thanks";
   if (/^(bye|good ?bye|good ?night|see you( later)?|later|ok bye)$/.test(low)) return "bye";
   return null;
+}
+
+const LAUGH_EMOJI = /[😂🤣😅😆😄😁😊🙂😉😹😻]/u;
+/** Laugh/smile-only message ("😂", "😂😂", "😊") — tap-react territory, not a reply. */
+function isLaughEmojiOnly(text: string): boolean {
+  const s = (text ?? "").trim();
+  if (!s || s.length > 20) return false;
+  const noWs = s.replace(/\s+/g, "");
+  if (!LAUGH_EMOJI.test(noWs)) return false;
+  const stripped = noWs.replace(
+    /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{1F3FB}-\u{1F3FF}\u{2190}-\u{21FF}\u{2300}-\u{23FF}\u{2C00}-\u{2FEF}]/gu,
+    "",
+  );
+  return stripped.length === 0;
+}
+
+/** Mirror their laugh back as the tap (their first laugh/smile emoji, else 😂). */
+function mirrorLaugh(text: string): string {
+  const m = (text ?? "").match(LAUGH_EMOJI);
+  return m ? m[0] : "😂";
 }
 
 import { wasProcessed, markProcessed } from "./processed.js";
@@ -398,6 +459,15 @@ export class WhatsappSession {
   /** Consecutive failed (re)connects — drives the backoff so a dead network
    *  or WhatsApp outage retries patiently instead of spinning hot. */
   private reconnectFailures = 0;
+
+  /** Consecutive 405 (stale-version) closes. At 3+, the version source itself
+   *  is wrong — hammering redials risks a ban, so the storm breaker stretches
+   *  the wait to 5 min and shouts in the logs instead of retrying hot. */
+  private consecutive405 = 0;
+
+  /** WA Web version this socket dialled with — persisted as last-good only
+   *  after a proven OPEN (never on fetch, so stale fetches can't poison it). */
+  private dialledVersion: WAVersion | null = null;
 
   /** Profile-picture cache: one IQ per JID per 10 min, not per dashboard row. */
   private avatarCache = new Map<string, { url: string | null; at: number }>();
@@ -1182,6 +1252,25 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
    * The socket must be dialled but NOT yet registered — call after /start,
    * before the account connects. Throws when already connected/registered.
    */
+  /**
+   * Tear down any half-dead socket and dial fresh. A "starting" dial that
+   * already stalled, or a "closed" socket from a failed attempt, must never
+   * be reused for a pairing-code request — that produced "connection
+   * failure" on the first code attempt with no recovery path.
+   */
+  private async redialFresh(): Promise<void> {
+    try {
+      await this.stop().catch(() => {});
+    } catch {
+      /* nothing to tear down */
+    }
+    this.stopped = false;
+    this.status = "starting";
+    this.lastError = null;
+    this.touchSession();
+    await this.connectToWhatsApp(this.userId);
+  }
+
   async requestPairingCode(phoneNumber: string): Promise<string> {
     const digits = phoneNumber.replace(/\D/g, "");
     if (digits.length < 8 || digits.length > 15) {
@@ -1190,28 +1279,93 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     if (this.status === "open" || this.isConnected()) {
       throw new Error("This line is already connected — no code needed.");
     }
-    // Ensure a live (unregistered) socket exists to ask for the code.
+    const masked = digits.length > 5 ? `${digits.slice(0, 3)}…${digits.slice(-2)}` : "****";
+    // Ensure a live (unregistered) socket. Missing/dead/failed dials get a
+    // FRESH dial first; an in-flight "starting" dial gets up to 20s to land
+    // on qr before we kill it as stuck (it usually just needed a moment).
     if (!this.sock || this.status === "idle" || this.status === "closed") {
-      await this.connectToWhatsApp(this.userId);
+      console.log(`Session ${this.userId} pairing: fresh dial for ${masked}`);
+      await this.redialFresh();
+    } else if (this.status === "starting") {
+      const snap = (): SessionStatus => this.status;
+      let landed: SessionStatus = "starting";
+      const settleUntil = Date.now() + 20_000;
+      while (Date.now() < settleUntil) {
+        if (this.stopped) throw new Error("Session was stopped.");
+        landed = snap();
+        if (landed !== "starting") break;
+        await sleep(500);
+      }
+      landed = snap();
+      if (landed === "open" || this.isConnected()) {
+        throw new Error("This line is already connected — no code needed.");
+      }
+      if (!this.sock || landed === "closed" || landed === "starting") {
+        console.log(`Session ${this.userId} pairing: in-flight dial never landed — redialling for ${masked}`);
+        await this.redialFresh();
+      }
     }
-    // Wait briefly for the socket to exist (start returns on qr/open).
-    const deadline = Date.now() + 30_000;
-    while (!this.sock && Date.now() < deadline) {
+    // Wait for a live socket (a stall-killed dial flips to closed mid-wait —
+    // redial once instead of handing the user a dead socket).
+    let waitedRedial = false;
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
       if (this.stopped) throw new Error("Session was stopped.");
+      if (this.sock && this.status !== "closed") break;
+      if (this.status === "closed" && !waitedRedial) {
+        waitedRedial = true;
+        console.log(`Session ${this.userId} pairing: socket died while waiting — redialling`);
+        await this.redialFresh();
+        continue;
+      }
+      if (!this.sock) break;
       await sleep(300);
     }
     const sock = this.sock;
-    if (!sock) throw new Error("Could not open a session — try again.");
-    try {
+    if (!sock) throw new Error("Could not open a session — press Start, then get a fresh code.");
+    const ask = async (): Promise<string> => {
       const code = await sock.requestPairingCode(digits);
       this.pairingCode = code;
+      this.touchSession();
       return code;
+    };
+    try {
+      return await ask();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/already|registered|exists/i.test(msg)) {
         throw new Error("This number is already registered — scan the QR instead, or delete and re-link.");
       }
-      throw new Error(`WhatsApp rejected the number (${msg}). Check the country code and try again.`);
+      // Transport failure on a possibly-dead socket: ONE fresh redial +
+      // retry. Final errors (bad number, expired) are not retried.
+      if (/failure|timeout|timed out|closed|disconnect|ENOTFOUND|EAI_AGAIN|ECONN|500|bad request/i.test(msg)) {
+        console.log(`Session ${this.userId} pairing: first ask failed (${msg.slice(0, 120)}) — one fresh retry`);
+        try {
+          await this.redialFresh();
+        } catch {
+          /* fall through to the mapped error */
+        }
+        const sock2 = this.sock;
+        if (sock2) {
+          try {
+            const code2 = await sock2.requestPairingCode(digits);
+            this.pairingCode = code2;
+            this.touchSession();
+            return code2;
+          } catch (err2) {
+            const msg2 = err2 instanceof Error ? err2.message : String(err2);
+            if (/already|registered|exists/i.test(msg2)) {
+              throw new Error("This number is already registered — scan the QR instead, or delete and re-link.");
+            }
+            throw new Error(
+              `WhatsApp didn't return a code (${msg2.slice(0, 140)}). Check the number matches the phone, then tap New code.`,
+            );
+          }
+        }
+      }
+      throw new Error(
+        `WhatsApp didn't return a code (${msg.slice(0, 140)}). Check the number matches the phone, then tap New code.`,
+      );
     }
   }
 
@@ -1288,7 +1442,10 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
       me: this.sock?.user?.id ?? null,
       // Diagnostics: lets /health (and your pinger) tell HTTP-up apart from
       // WhatsApp-up. reconnectFailures>0 + old lastTouch = flapping socket.
+      // streak405>=3 = version wave, redials parked 5 min — update the pin.
       reconnectFailures: this.reconnectFailures,
+      streak405: this.consecutive405,
+      waVersion: this.dialledVersion ? this.dialledVersion.join(".") : null,
       lastTouchAgeSec: Math.max(0, Math.round((Date.now() - this.lastTouchAt) / 1000)),
     };
   }
@@ -2081,10 +2238,15 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     this.clearAuth = clearState;
 
     // WhatsApp rejects stale client versions with 405 (Connection Failure)
-    // on EVERY dial — Baileys' baked default goes stale without warning, so
+    // on EVERY dial — the baked default goes stale without warning, so
     // resolve the live WA Web version on each fresh dial (cheap, cached per
-    // process; a restart picks up the next one).
-    const waVersion = await resolveWaVersion().catch(() => null);
+    // process; a restart picks up the next one). Source is logged per dial
+    // so the next wave is diagnosable from Render logs alone.
+    const resolved = await resolveWaVersion().catch(() => ({ version: null as WAVersion | null, source: "default" }));
+    const waVersion = resolved.version;
+    if (waVersion) console.log(`Session ${userId} dialling with WA Web v${waVersion.join(".")} (source=${resolved.source})`);
+    else console.log(`Session ${userId} dialling with Baileys bundled default (source=default)`);
+    this.dialledVersion = waVersion;
 
     const sock = makeWASocket({
       logger: waLogger,
@@ -2221,9 +2383,15 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           /ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|network|timeout/i.test(reasonMsg);
         // 405 = stale WA Web version — drop the cached version so the next
         // dial refetches live instead of retrying the rejected one forever.
-        if (mine && (reasonCode === 405 || /405|bad request|version/i.test(reasonMsg))) {
+        const is405 = reasonCode === 405 || /405|bad request|version/i.test(reasonMsg);
+        if (mine && is405) {
           resetWaVersion();
-          console.log(`Session ${this.userId} got 405 — cleared cached WA version, next dial refetches.`);
+          this.consecutive405 += 1;
+          console.log(
+            `Session ${this.userId} got 405 (streak ${this.consecutive405}) — cleared cached WA version, next dial refetches.`,
+          );
+        } else if (mine) {
+          this.consecutive405 = 0;
         }
         const conflicted = /conflict|replaced/i.test(reasonMsg);
         if (!mine) {
@@ -2256,10 +2424,14 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           } else {
             // Backoff: 3s, 6s, 12s… capped at 60s. No internet (DNS) or a
             // WhatsApp outage just waits quietly and recovers on its own.
+            // Storm breaker: 3+ straight 405s means the version source is
+            // wrong — stop hammering WhatsApp with rejected dials (ban risk)
+            // and wait 5 min for a fresh wave instead.
             this.reconnectFailures += 1;
-            const wait = Math.min(3000 * 2 ** (this.reconnectFailures - 1), 60_000);
+            const waveStuck = this.consecutive405 >= 3;
+            const wait = waveStuck ? 5 * 60_000 : Math.min(3000 * 2 ** (this.reconnectFailures - 1), 60_000);
             console.log(
-              `Session ${this.userId} closed (${offline ? "no internet/WhatsApp unreachable" : reasonMsg}${reasonCode !== null ? ` [code ${reasonCode}]` : ""}) — retry ${this.reconnectFailures} in ${Math.round(wait / 1000)}s`,
+              `Session ${this.userId} closed (${offline ? "no internet/WhatsApp unreachable" : reasonMsg}${reasonCode !== null ? ` [code ${reasonCode}]` : ""}) — retry ${this.reconnectFailures} in ${Math.round(wait / 1000)}s${waveStuck ? " [405 STORM BREAKER: version wave suspected, backing off — update PINNED_WA_VERSION if this persists]" : ""}`,
             );
             setTimeout(() => {
               if (this.stopped || epoch !== this.epoch) return;
@@ -2279,8 +2451,14 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         this.pairingCode = null;
         this.status = "open";
         this.reconnectFailures = 0;
+        this.consecutive405 = 0;
         this.touchSession();
         console.log(`Session ${this.userId} opened connection`);
+        // Proven good: persist the dialled version as last-good so the next
+        // cold start skips the fetch chain entirely.
+        if (this.dialledVersion) {
+          void saveVersionToDb(this.dialledVersion).catch(() => {});
+        }
         // Pick up anything that arrived while we were down.
         this.scheduleCatchUp(epoch);
       }
@@ -2538,13 +2716,53 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         /* fall through to the fallback reply */
       }
     }
+    // Tap-react helper: humans react to a laugh/sticker with an emoji tap,
+    // they don't type one out and hit send. A typed "😄" is a bot tell.
+    const tapReact = async (emoji: string): Promise<void> => {
+      try {
+        await sock.sendMessage(remoteJid, {
+          react: {
+            text: emoji,
+            key: { remoteJid, id: mid, fromMe: false, participant: key.participant ?? null },
+          },
+        });
+      } catch {
+        /* reactions are cosmetic */
+      }
+    };
     if (!text || (kind !== "text" && /^\[.*\]$/.test(text))) {
+      // Stickers: react, never type a reply. In groups a random sticker that
+      // isn't aimed at us gets silence (ledgered, no noise); a sticker
+      // replying to OUR message gets a laugh tap back (thread continuity).
+      if (kind === "sticker" && mid && !alreadyLogged) {
+        let quotedMeNow = false;
+        try {
+          const meU = sock.user as unknown as { id?: string; lid?: string; phoneNumber?: string } | null | undefined;
+          const ownIds = [meU?.id, meU?.lid, meU?.phoneNumber].filter((x): x is string => !!x);
+          const { isSelfJid } = await import("./agent-tools/store.js");
+          quotedMeNow = !!quotedParticipant && ownIds.some((id) => isSelfJid(quotedParticipant, id));
+        } catch {
+          /* treat as background */
+        }
+        try {
+          if (!alreadyLogged && rawForLog) this.logIncoming(remoteJid, rawForLog, `[${kind}]`, kind);
+          this.rememberContact(remoteJid, pushName ?? undefined);
+          try {
+            await sock.readMessages([{ ...key, fromMe: false }]);
+          } catch {
+            /* receipts are cosmetic */
+          }
+          if (!remoteJid.endsWith("@g.us") || quotedMeNow) await tapReact("😂");
+          await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
+        } catch (error) {
+          console.error("Message processing failed:", error);
+        }
+        return;
+      }
       const reply =
         kind === "audio"
           ? "Voice note received — I couldn't play it right now, please type it for me?"
-          : kind === "sticker"
-            ? "😄"
-            : "Got it — what would you like me to check on it? Type it for me.";
+          : "Got it — what would you like me to check on it? Type it for me.";
       try {
         if (!alreadyLogged && rawForLog) this.logIncoming(remoteJid, rawForLog, `[${kind}]`, kind);
         this.rememberContact(remoteJid, pushName ?? undefined);
@@ -2559,6 +2777,37 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         console.error("Message processing failed:", error);
       }
       return;
+    }
+    // Laugh/smile-only texts ("😂", "😂😂", "😊"): mirror with a tap
+    // reaction instead of running the whole agent loop to type a reply.
+    // 1:1 always; groups only when it's a reply to OUR message (otherwise
+    // the social brain below decides — usually silence).
+    if (kind === "text" && !alreadyLogged && mid && isLaughEmojiOnly(text)) {
+      let quotedMeNow = false;
+      try {
+        const meU = sock.user as unknown as { id?: string; lid?: string; phoneNumber?: string } | null | undefined;
+        const ownIds = [meU?.id, meU?.lid, meU?.phoneNumber].filter((x): x is string => !!x);
+        const { isSelfJid } = await import("./agent-tools/store.js");
+        quotedMeNow = !!quotedParticipant && ownIds.some((id) => isSelfJid(quotedParticipant, id));
+      } catch {
+        /* treat as background */
+      }
+      if (!remoteJid.endsWith("@g.us") || quotedMeNow) {
+        try {
+          if (!alreadyLogged && rawForLog) this.logIncoming(remoteJid, rawForLog, text, kind);
+          this.rememberContact(remoteJid, pushName ?? undefined);
+          try {
+            await sock.readMessages([{ ...key, fromMe: false }]);
+          } catch {
+            /* receipts are cosmetic */
+          }
+          await tapReact(mirrorLaugh(text));
+          await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
+        } catch (error) {
+          console.error("Message processing failed:", error);
+        }
+        return;
+      }
     }
 
     const incomingText = (kind === "text" ? text : `${text}\n[Sent with a ${kind} — you cannot view media, reply to the caption and never claim to see the photo.]`).slice(

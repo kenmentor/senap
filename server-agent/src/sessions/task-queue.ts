@@ -221,7 +221,7 @@ export async function runDueJobs(sessions: SessionManager): Promise<number> {
     const claimed = await JobModel.findOneAndUpdate(
       { _id: job._id, status: "pending" },
       { $set: { status: "running", lastError: "" } },
-      { new: true },
+      { returnDocument: "after" },
     )
       .select("_id userId chatJid createdBy createdByIsOwner kind text attempts runAt repeatMs repeatKey")
       .lean();

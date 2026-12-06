@@ -137,7 +137,7 @@ export async function saveGroupAgent(
         styleUpdatedAt: input.styleUpdatedAt ?? new Date(),
       },
     },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: "after" },
   ).lean();
   const out = doc as unknown as GroupAgentRow;
   return {

@@ -86,7 +86,7 @@ export async function styleDirectiveFor(
       $set: { updatedAt: new Date() },
       $push: { samples: { $each: [currentText.slice(0, 200)], $slice: -5 } },
     },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: "after" },
   )
     .lean()
     .catch(() => null);

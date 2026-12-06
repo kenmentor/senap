@@ -25,7 +25,7 @@
     "@hono/node-server": "^1.14.0",
     "@types/node": "^22.0.0",
     "@types/qrcode-terminal": "^0.12.0",
-    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "@whiskeysockets/baileys": "^7.1.0",
     "cloudinary": "^2.11.0",
     "dotenv": "^18.0.10",
     "hono": "^4.13.16",
