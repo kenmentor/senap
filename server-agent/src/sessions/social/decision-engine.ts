@@ -182,12 +182,12 @@ export function preGate(input: DecisionInput): SocialDecision | null {
  *  orders, delivery, policy, specs, figures. Deterministic in code because
  *  the model cannot be trusted with this switch (it once sent a stock claim
  *  it never checked). Spelled like customers spell it (u/you, sale/sell). */
-const FACTUAL_RE = /(price|cost|how much|stock|available|in stock|have.*stock|we (have|sell|stock|just got)|just arrived|back in stock|new arrival|do y?ou (have|sell)|what do \w+ (have|sell|sale|deal)|wetin (you|u) (get|dey)|deliver|order|pay|account|hour|open|close|discount|promo|location|address|size|colou?r|model|battery|ram|storage|\bgb\b|₦|NGN|\d[\d,]{3,})/i;
+const FACTUAL_RE = /(price|cost|how much|stock|available|in stock|have.*stock|we (have|sell|stock|just got)|just arrived|back in stock|new arrival|do (you|u|ya) (have|sell)|what do (you|u|ya) (have|sell|sale|deal)|wetin (you|u) (get|dey)|deliver|order|pay|account|hour|open|close|discount|promo|location|address|size|colou?r|model|battery|ram|storage|\bgb\b|₦|NGN|\d[\d,]{3,})/i;
 
 /** Buying intent in any spelling ("I want to buy a phone", "what do u sale",
  *  "what do you have"). A buyer asking the room is asking the shop — this
  *  must never die as background chatter. */
-const BUY_RE = /(how much|price|cost|stock|available|do y?ou (have|sell)|what do y?ou (sell|sale|have|deal)|i (need|want)|looking for|want to buy|\bbuy\b)/i;
+const BUY_RE = /(how much|price|cost|stock|available|do (you|u|ya) (have|sell)|what do (you|u|ya) (sell|sale|have|deal)|i (need|want)|looking for|want to buy|\bbuy\b)/i;
 
 export function looksFactual(text: string, draft: string): boolean {
   return FACTUAL_RE.test(text) || FACTUAL_RE.test(draft);

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Plus, RefreshCw, Check, MessageCircle, Clock3, Zap, X, ChevronDown, AlertTriangle, BellRing, TrendingUp, QrCode, Package, Store as StoreIcon, Bot, Smartphone } from "lucide-react";
+import { Plus, RefreshCw, Check, MessageCircle, Clock3, Zap, X, ChevronDown, AlertTriangle, BellRing, TrendingUp, QrCode, Package, Store as StoreIcon, Bot, Smartphone, Handshake } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { lowCount, statusOf, thumbFor, LOW_AT, type Item } from "@/lib/demo/catalog";
 import AgentAccess from "@/components/dashboard/AgentAccess";
@@ -96,6 +96,60 @@ function HomeSection({
           {children}
         </div>
       )}
+    </section>
+  );
+}
+
+/** Agent mode switch — Companion vs Autonomous, side by side, one button style.
+ *  Selection only for now (persisted locally); what each mode does lands next. */
+type AgentMode = "companion" | "autonomous";
+function ModeSwitch() {
+  const [mode, setMode] = useState<AgentMode>(() => {
+    if (typeof window === "undefined") return "companion";
+    try {
+      const v = window.localStorage.getItem("dashboard-agent-mode");
+      return v === "autonomous" ? "autonomous" : "companion";
+    } catch {
+      return "companion";
+    }
+  });
+  const pick = (m: AgentMode) => {
+    setMode(m);
+    try {
+      window.localStorage.setItem("dashboard-agent-mode", m);
+    } catch {
+      /* ignore */
+    }
+  };
+  const modes: { id: AgentMode; label: string; sub: string; icon: LucideIcon }[] = [
+    { id: "companion", label: "Companion mode", sub: "Checks with you before acting", icon: Handshake },
+    { id: "autonomous", label: "Autonomous mode", sub: "Acts on its own within your rules", icon: Bot },
+  ];
+  return (
+    <section aria-label="Agent mode" className="overflow-hidden rounded-3xl px-4 py-4 sm:px-5" style={{ background: "rgba(0,0,0,0.35)", border: "1px solid rgba(255,255,255,0.09)", backdropFilter: "blur(14px)", WebkitBackdropFilter: "blur(14px)" }}>
+      <h2 className="px-1 text-[15px] font-bold" style={{ color: "#fff" }}>How should Senap work?</h2>
+      <div className="mt-3 grid grid-cols-2 gap-2.5">
+        {modes.map((m) => {
+          const Icon = m.icon;
+          const on = mode === m.id;
+          return (
+            <button
+              key={m.id}
+              onClick={() => pick(m.id)}
+              aria-pressed={on}
+              className="flex min-h-[84px] flex-col items-start justify-center gap-1 rounded-2xl px-4 py-3 text-left transition active:scale-[0.98]"
+              style={on
+                ? { background: "#00a884", color: "#04241d" }
+                : { background: "rgba(255,255,255,0.05)", color: "#e9edef", border: "1px solid rgba(255,255,255,0.1)" }
+              }
+            >
+              <Icon size={20} strokeWidth={2.25} style={{ color: on ? "#04241d" : "#00d19f" }} />
+              <span className="text-[13.5px] font-bold leading-tight">{m.label}</span>
+              <span className="text-[12px] leading-snug" style={{ color: on ? "rgba(4,36,29,0.75)" : "#8a949b" }}>{m.sub}</span>
+            </button>
+          );
+        })}
+      </div>
     </section>
   );
 }
@@ -671,6 +725,9 @@ export default function DashboardHome() {
 
       {/* 1 — AGENT ACCESS (only once a line exists; it controls that line) */}
       {hasLine && <AgentAccess />}
+
+      {/* 1b — AGENT MODE: companion vs autonomous, side by side */}
+      {hasLine && <ModeSwitch />}
 
       {/* 2 — NEEDS YOUR ATTENTION: alerts + lined up + restocks */}
       {hasLine && (
