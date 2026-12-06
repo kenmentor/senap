@@ -73,6 +73,44 @@ const COUNTRY_CODES = [
   { cc: "63", label: "Philippines +63" },
 ];
 
+/** Last pairing number, remembered so you never retype it. Per-line override first, then the global last-used. */
+const PAIR_KEY = "senap-pair-last";
+const pairKeyFor = (id: string) => `senap-pair-${id}`;
+function readPair(raw: string | null, validCc: (cc: string) => boolean): { cc: string; phone: string } | null {
+  if (!raw) return null;
+  try {
+    const o = JSON.parse(raw) as { cc?: unknown; phone?: unknown };
+    if (typeof o?.phone !== "string" || !o.phone) return null;
+    const cc = typeof o?.cc === "string" && validCc(o.cc) ? o.cc : "234";
+    return { cc, phone: o.phone };
+  } catch {
+    return null;
+  }
+}
+const isKnownCc = (c: string) => COUNTRY_CODES.some((x) => x.cc === c);
+
+function loadPair(id: string): { cc: string; phone: string } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return (
+      readPair(localStorage.getItem(pairKeyFor(id)), isKnownCc) ??
+      readPair(localStorage.getItem(PAIR_KEY), isKnownCc)
+    );
+  } catch {
+    return null;
+  }
+}
+
+function savePair(id: string, cc: string, phone: string): void {
+  try {
+    const v = JSON.stringify({ cc, phone });
+    localStorage.setItem(pairKeyFor(id), v);
+    localStorage.setItem(PAIR_KEY, v);
+  } catch {
+    /* private mode — next time you just type it again */
+  }
+}
+
 function normalizePhone(cc: string, raw: string): string {
   let d = raw.replace(/\D/g, "");
   // IDD prefix (00…) is not part of the number.
@@ -144,7 +182,13 @@ export default function LinkPage() {
     setQr(null);
     setError(null);
     setMode("qr");
-    setPhone("");
+    const last = loadPair("__new__");
+    if (last) {
+      setCc(last.cc);
+      setPhone(last.phone);
+    } else {
+      setPhone("");
+    }
     setPairCode(null);
     setCopied(false);
     setActionError(null);
@@ -405,6 +449,7 @@ export default function LinkPage() {
         return;
       }
       if (!data.pairingCode) throw new Error("WhatsApp didn't return a code — try again.");
+      savePair(id, cc, phone);
       setPairCode(data.pairingCode as string);
       setPhase("waiting");
       pollRef.current = window.setInterval(async () => {
@@ -523,7 +568,13 @@ export default function LinkPage() {
     setQr(null);
     setError(null);
     setMode("qr");
-    setPhone("");
+    const last = loadPair(id);
+    if (last) {
+      setCc(last.cc);
+      setPhone(last.phone);
+    } else {
+      setPhone("");
+    }
     setPairCode(null);
     setSheetOpen(true);
   };
@@ -542,7 +593,7 @@ export default function LinkPage() {
           const st = statusOf(a, states[id], serverUp);
           return (
             <div key={a.id} className="rounded-2xl p-4" style={{ border: "1px solid rgba(255,255,255,0.08)", background: "rgba(255,255,255,0.025)" }}>
-              <Link href={`/dashboard/agent?account=${encodeURIComponent(id)}`} className="flex items-center gap-3 rounded-xl">
+              <Link href={`/dashboard/lines/${encodeURIComponent(id)}`} className="flex items-center gap-3 rounded-xl">
                 <LineAvatar number={a.number} url={avatars[id]} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14.5px] font-semibold" style={{ color: "#e9edef" }}>{a.number}</span>
@@ -551,7 +602,7 @@ export default function LinkPage() {
                     {st.word}
                   </span>
                 </span>
-                <span className="shrink-0 text-[11.5px] font-semibold" style={{ color: "#00d19f" }}>Manage →</span>
+                <span className="shrink-0 text-[11.5px] font-semibold" style={{ color: "#00d19f" }}>Details →</span>
               </Link>
               <div className="mt-3 flex gap-2">
                 {a.unlinked ? (

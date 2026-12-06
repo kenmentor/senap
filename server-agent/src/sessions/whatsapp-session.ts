@@ -525,6 +525,11 @@ export class WhatsappSession {
   private decryptFailures = 0;
   private lastDecryptFailAt = 0;
 
+  /** Consecutive 515 stream resets. A few in a row usually means two live
+   *  sockets fighting over the same credentials (duplicate agent process),
+   *  not a dead network — back off harder and say so instead of hammering. */
+  private consecutive515 = 0;
+
   /** WA Web version this socket dialled with — persisted as last-good only
    *  after a proven OPEN (never on fetch, so stale fetches can't poison it). */
   private dialledVersion: WAVersion | null = null;
@@ -2457,6 +2462,14 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         const reason = lastDisconnect?.error;
         const reasonMsg = reason instanceof Error ? reason.message : String(reason ?? "unknown");
         if (mine) this.lastError = reasonMsg.slice(0, 300);
+        // A pairing code dies with the socket that issued it. If the user is
+        // typing the shown code RIGHT NOW, kill it visibly — otherwise they
+        // type a dead code into the phone and get "number might be wrong".
+        if (mine && this.pairingCode) {
+          this.pairingCode = null;
+          this.lastError = "Connection dropped — that code died with it. Tap New code for a fresh one.";
+          console.log(`Session ${this.userId} lost its socket mid-pairing — cleared the dead code; user needs a fresh one.`);
+        }
         // Boom status code names the failure (401 logged out, 405 stale
         // client/version, 409 replaced elsewhere, 5xx WhatsApp-side) — the
         // message alone ("Connection Failure") never says which.
@@ -2466,6 +2479,14 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             : null;
         const offline =
           /ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|network|timeout/i.test(reasonMsg);
+        // 515 = WhatsApp reset the stream (restart required). A few in a row
+        // is the fingerprint of two live sockets fighting over the same
+        // credentials — not a dead network. Tracked for the storm breaker.
+        const is515 = reasonCode === 515 || /restart required|stream errored/i.test(reasonMsg);
+        if (mine) {
+          if (is515) this.consecutive515 += 1;
+          else this.consecutive515 = 0;
+        }
         // 405 = stale WA Web version — drop the cached version so the next
         // dial refetches live instead of retrying the rejected one forever.
         const is405 = reasonCode === 405 || /405|bad request|version/i.test(reasonMsg);
@@ -2537,11 +2558,19 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             // Storm breaker: 3+ straight 405s means the version source is
             // wrong — stop hammering WhatsApp with rejected dials (ban risk)
             // and wait 5 min for a fresh wave instead.
+            // Fight breaker: 3+ straight 515s means two live sockets are
+            // likely fighting over these credentials — back off 2 min and
+            // say so instead of spinning hot.
             this.reconnectFailures += 1;
             const waveStuck = this.consecutive405 >= 3;
-            const wait = waveStuck ? 5 * 60_000 : Math.min(3000 * 2 ** (this.reconnectFailures - 1), 60_000);
+            const fightStuck = this.consecutive515 >= 3;
+            const wait = waveStuck
+              ? 5 * 60_000
+              : fightStuck
+                ? 2 * 60_000
+                : Math.min(3000 * 2 ** (this.reconnectFailures - 1), 60_000);
             console.log(
-              `Session ${this.userId} closed (${offline ? "no internet/WhatsApp unreachable" : reasonMsg}${reasonCode !== null ? ` [code ${reasonCode}]` : ""}) — retry ${this.reconnectFailures} in ${Math.round(wait / 1000)}s${waveStuck ? " [405 STORM BREAKER: version wave suspected, backing off — update PINNED_WA_VERSION if this persists]" : ""}`,
+              `Session ${this.userId} closed (${offline ? "no internet/WhatsApp unreachable" : reasonMsg}${reasonCode !== null ? ` [code ${reasonCode}]` : ""}) — retry ${this.reconnectFailures} in ${Math.round(wait / 1000)}s${waveStuck ? " [405 STORM BREAKER: version wave suspected, backing off — update PINNED_WA_VERSION if this persists]" : ""}${fightStuck ? " [515 FIGHT BREAKER: repeated stream resets — possible duplicate agent process sharing these credentials]" : ""}`,
             );
             setTimeout(() => {
               if (this.stopped || epoch !== this.epoch) return;
@@ -2562,6 +2591,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         this.status = "open";
         this.reconnectFailures = 0;
         this.consecutive405 = 0;
+        this.consecutive515 = 0;
         this.qrExhaustions = 0;
         this.nextDialNotBefore = 0;
         this.everLinked = true;
