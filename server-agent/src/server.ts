@@ -65,43 +65,56 @@ async function bootLeader(): Promise<void> {
   booted = true;
   setBootState("starting");
   startJobWorker(sessions);
-  await bootResilient();
-  setBootState("live");
+  // Prewarm synchronously so reads show "starting" not 404, mark live fast,
+  // then dial in the background with a concurrency limit. A single hanging
+  // line must never head-of-line-block every other line (old code awaited
+  // each 90s start serially).
+  try {
+    const ids = await loadRegisteredSessionIds();
+    for (const id of ids) sessions.prewarm(id);
+    setBootState("live");
+    if (ids.length === 0) {
+      console.log("Boot: no registered sessions.");
+    } else {
+      console.log(`Boot: starting ${ids.length} session(s) in background…`);
+      void dialAll(ids).then(() => console.log("Boot: all registered sessions dialled."));
+    }
+  } catch (err) {
+    console.error("Boot: registry unreachable at boot — reconciler will retry.", err instanceof Error ? err.message : err);
+    setBootState("live");
+  }
 }
 
-async function bootResilient(): Promise<void> {
-  let ids: string[] = [];
-  for (let attempt = 1; ; attempt++) {
-    try {
-      ids = await loadRegisteredSessionIds();
-      break;
-    } catch (err) {
-      const wait = Math.min(5000 * attempt, 30_000);
-      console.error(
-        `Boot: registry unreachable (attempt ${attempt}) — retrying in ${wait / 1000}s.`,
-        err instanceof Error ? err.message : err,
-      );
-      await sleep(wait);
-    }
-  }
-  if (ids.length === 0) {
-    console.log("Boot: no registered sessions.");
-  } else {
-    // Pre-create first: dashboard polls read the map immediately and show
-    // "Starting…" instead of 404 ("session lost — press Start again").
-    for (const id of ids) sessions.prewarm(id);
-    console.log(`Boot: starting ${ids.length} session(s)…`);
-    for (const id of ids) {
+/** Parallel dial pool: max 3 concurrent, small stagger to avoid a WA burst. */
+async function dialAll(ids: string[]): Promise<void> {
+  const CONCURRENCY = 3;
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(CONCURRENCY, ids.length) }, async () => {
+    while (cursor < ids.length) {
+      const id = ids[cursor++];
       if (!isLeader()) {
         console.log("Boot: lost leadership mid-boot — stopping dial.");
         return;
       }
       await startWithRetry(id);
-      // Stagger logins so WhatsApp isn't hit with all sessions at once
-      await sleep(1500);
+      await sleep(400);
     }
+  });
+  await Promise.all(workers);
+}
+
+async function bootResilient(): Promise<void> {
+  // Kept for compat: bootLeader now uses dialAll(); this is only used if
+  // called directly. Delegates to the parallel pool.
+  let ids: string[] = [];
+  try {
+    ids = await loadRegisteredSessionIds();
+  } catch (err) {
+    console.error("Boot: registry unreachable.", err instanceof Error ? err.message : err);
+    return;
   }
-  console.log("Boot: all registered sessions dialled.");
+  for (const id of ids) sessions.prewarm(id);
+  await dialAll(ids);
 }
 
 async function startWithRetry(userId: string, maxAttempts = 5): Promise<void> {
@@ -140,8 +153,14 @@ function startReconciler(): void {
   console.log("Reconciler armed (60s tick, leader only).");
 }
 
+let reconcileRunning = false;
 /** Revive anything that should be running but isn't (never touch parked/logged-out). */
 async function reconcile(): Promise<void> {
+  if (reconcileRunning) {
+    setReconcile("previous tick still running — skipped");
+    return;
+  }
+  reconcileRunning = true;
   // Mongo ping first: a dropped connection reads as "no sessions" and would
   // wrongly look like an empty registry — fail closed instead.
   try {
@@ -149,6 +168,7 @@ async function reconcile(): Promise<void> {
     await mongoose.connection.db?.admin().ping();
   } catch {
     setReconcile("mongo unreachable — skipped");
+    reconcileRunning = false;
     return;
   }
   let ids: string[];
@@ -156,39 +176,50 @@ async function reconcile(): Promise<void> {
     ids = await loadRegisteredSessionIds();
   } catch {
     setReconcile("registry unreadable — skipped");
+    reconcileRunning = false;
     return; // DB down — next tick
+  }
+  // Collect revive targets first, then dial in parallel (max 3). Serial
+  // awaits here used to head-of-line-block for 90s+ per dead line.
+  const toRevive: string[] = [];
+  const toUnstuck: string[] = [];
+  try {
+    const { isStaleStarting } = await import("./sessions/hygiene.js");
+    for (const id of ids) {
+      if (sessions.isParked(id)) continue;
+      const s = sessions.getSession(id);
+      if (!s) {
+        sessions.prewarm(id);
+        toRevive.push(id);
+      } else if (s.status === "closed") {
+        toRevive.push(id);
+      } else if (s.status === "starting" && isStaleStarting(s.status, s.lastTouchedAt(), Date.now())) {
+        toUnstuck.push(id);
+      }
+      // status "logged_out" needs a fresh QR scan — left for the user on /dashboard/link.
+    }
+  } catch {
+    /* next tick */
   }
   let revived = 0;
   let unstuck = 0;
-  for (const id of ids) {
-    if (sessions.isParked(id)) continue;
-    const s = sessions.getSession(id);
-    if (!s) {
-      sessions.prewarm(id);
-      console.log(`Reconcile: reviving missing session ${id}`);
-      await startWithRetry(id, 2);
-      revived++;
-    } else if (s.status === "closed") {
-      console.log(`Reconcile: reviving session ${id}`);
-      await startWithRetry(id, 2);
-      revived++;
-    } else if (s.status === "starting") {
-      // A dial that never resolves (hung socket, lost callback) would wedge
-      // the line forever — the 60s tick is its safety net. startSession is
-      // idempotent while a dial is genuinely in flight, so a false positive
-      // costs one no-op, not a reconnect storm.
-      try {
-        const { isStaleStarting } = await import("./sessions/hygiene.js");
-        if (isStaleStarting(s.status, s.lastTouchedAt(), Date.now())) {
-          console.log(`Reconcile: session ${id} stuck in starting — retrying dial`);
-          await startWithRetry(id, 2);
-          unstuck++;
-        }
-      } catch {
-        /* next tick */
+  const all = [
+    ...toRevive.map((id) => ({ id, kind: "revive" as const })),
+    ...toUnstuck.map((id) => ({ id, kind: "unstuck" as const })),
+  ];
+  if (all.length > 0) {
+    console.log(`Reconcile: reviving ${all.length} session(s): ${all.map((a) => a.id).join(", ")}`);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(3, all.length) }, async () => {
+      while (cursor < all.length) {
+        const job = all[cursor++];
+        console.log(`Reconcile: ${job.kind} session ${job.id}`);
+        await startWithRetry(job.id, 2);
+        if (job.kind === "revive") revived++;
+        else unstuck++;
       }
-    }
-    // status "logged_out" needs a fresh QR scan — left for the user on /dashboard/link.
+    });
+    await Promise.all(workers);
   }
   const note =
     revived === 0 && unstuck === 0
@@ -200,6 +231,7 @@ async function reconcile(): Promise<void> {
   console.log(
     `Reconcile: ${note} (uptime ${Math.floor((Date.now() - BOOT_AT.getTime()) / 3600000)}h, rss ${memMb}MB)`,
   );
+  reconcileRunning = false;
 }
 
 /** Graceful shutdown: release the lock FIRST so the next deploy takes over

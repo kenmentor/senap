@@ -51,28 +51,28 @@ export default async function StoreProductPage({
       </div>
 
       <div className="relative z-10 mx-auto w-full max-w-[1200px] px-4 sm:px-6">
-        <StoreHeader business={business} productCount={products.length} inStockCount={inStockCount} />
+        <CartProvider shopSlug={shopSlug}>
+          <StoreHeader business={business} productCount={products.length} inStockCount={inStockCount} />
 
-        <div className="mt-4">
-          <Link
-            href={`/${shopSlug}`}
-            className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-semibold transition active:scale-95"
-            style={{ background: "rgba(255,255,255,0.06)", color: "var(--text)" }}
+          <div className="mt-4">
+            <Link
+              href={`/${shopSlug}`}
+              className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-semibold transition active:scale-95"
+              style={{ background: "rgba(255,255,255,0.06)", color: "var(--text)" }}
+            >
+              <ChevronLeft size={15} /> Back to {business.name}
+            </Link>
+          </div>
+
+          <div
+            className="mt-4 rounded-3xl p-5 md:p-7"
+            style={{ background: "rgba(17,27,33,0.92)", border: "1px solid var(--border)" }}
           >
-            <ChevronLeft size={15} /> Back to {business.name}
-          </Link>
-        </div>
-
-        <div
-          className="mt-4 rounded-3xl p-5 md:p-7"
-          style={{ background: "rgba(17,27,33,0.92)", border: "1px solid var(--border)" }}
-        >
-          <CartProvider shopSlug={shopSlug}>
             <ProductDetail shopSlug={shopSlug} business={business} product={product} related={fallbackRelated} />
-            <CartDrawer shopSlug={shopSlug} business={business} />
-            <CartFab />
-          </CartProvider>
-        </div>
+          </div>
+          <CartDrawer shopSlug={shopSlug} business={business} />
+          <CartFab />
+        </CartProvider>
 
         <p className="mt-8 border-t py-5 text-center text-[12px]" style={{ borderColor: "var(--border)", color: "var(--text-3)" }}>
           Sold by <Link href={`/${shopSlug}`} className="font-bold" style={{ color: "var(--accent)" }}>{business.name}</Link>

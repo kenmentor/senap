@@ -477,7 +477,7 @@ export default function GroupsPage() {
               {[
                 { label: "Name in group", value: fName, set: setFName, ph: "e.g. Nala" },
                 { label: "Role", value: fRole, set: setFRole, ph: "e.g. vibe manager" },
-                { label: "Personality", value: fPersonality, set: setFPersonality, ph: "e.g. playful pidgin, never formal" },
+                { label: "Personality", value: fPersonality, set: setFPersonality, ph: "e.g. playful, never formal" },
                 { label: "Extra duty", value: fDuty, set: setFDuty, ph: "e.g. weekend deals every Friday" },
               ].map((f) => (
                 <label key={f.label} className="flex flex-col gap-1 text-[12px] font-semibold" style={{ color: "#aebac1" }}>

@@ -16,6 +16,7 @@ export default async function sendWithTyping(
   socket: WASocket | null,
   remoteJid: string,
   text: string,
+  mentions?: string[],
 ): Promise<void> {
   if (!socket) {
     throw new Error("Socket is not connected");
@@ -38,7 +39,10 @@ export default async function sendWithTyping(
   }
   try {
     await withCeiling(socket.sendPresenceUpdate("paused", remoteJid), 5000).catch(() => {});
-    await socket.sendMessage(remoteJid, { text: clean });
+    await socket.sendMessage(
+      remoteJid,
+      mentions && mentions.length > 0 ? { text: clean, mentions } : { text: clean },
+    );
     console.log("Message delivered");
   } catch (error) {
     console.error("Message failed:", error);

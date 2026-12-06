@@ -24,17 +24,93 @@ export function productHref(shopSlug: string, p: StoreProduct): string {
   return `/${shopSlug}/${productSlug(p.name, p.id)}`;
 }
 
+/** Shared square photo + badges (status pill, sold count). */
+function CardMedia({
+  p,
+  s,
+  out,
+  priority,
+}: {
+  p: StoreProduct;
+  s: { label: string };
+  out: boolean;
+  priority: boolean;
+}) {
+  return (
+    <>
+      {p.image ? (
+        isVideoUrl(p.image) ? (
+          <video
+            src={p.image}
+            muted
+            playsInline
+            preload="metadata"
+            className="pointer-events-none h-full w-full object-cover"
+          />
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={p.image}
+            alt=""
+            draggable={false}
+            loading={priority ? "eager" : "lazy"}
+            className="pointer-events-none h-full w-full object-cover transition duration-300 group-hover:scale-[1.04]"
+          />
+        )
+      ) : (
+        <span
+          className="flex h-full w-full flex-col items-center justify-center gap-1"
+          style={{ background: "linear-gradient(135deg, #123b32 0%, #0e151a 70%)" }}
+        >
+          <span className="text-[34px] font-extrabold" style={{ color: "rgba(255,255,255,0.85)" }}>
+            {p.name.slice(0, 2).toUpperCase()}
+          </span>
+          <span className="max-w-[80%] truncate text-[11px] font-semibold" style={{ color: "rgba(255,255,255,0.45)" }}>
+            {p.category}
+          </span>
+        </span>
+      )}
+      <span
+        className="absolute left-2.5 top-2.5 rounded-full px-2.5 py-1 text-[10.5px] font-bold"
+        style={{
+          background: "rgba(0,0,0,0.65)",
+          color: out ? "#e66a6a" : "#00d19f",
+          border: "1px solid rgba(255,255,255,0.14)",
+          backdropFilter: "blur(6px)",
+        }}
+      >
+        {s.label}
+      </span>
+      {p.sold > 0 && (
+        <span
+          className="absolute bottom-2.5 left-2.5 rounded-full px-2.5 py-1 text-[10.5px] font-bold tabular-nums"
+          style={{
+            background: "rgba(0,0,0,0.65)",
+            color: "#fff",
+            border: "1px solid rgba(255,255,255,0.14)",
+          }}
+        >
+          {p.sold.toLocaleString()} sold
+        </span>
+      )}
+    </>
+  );
+}
+
 /** Single aligned card: fixed media ratio, fixed title height, bottom-pinned CTA. */
 export default function ProductCard({
   shopSlug,
   business,
   product,
   priority = false,
+  onQuickView,
 }: {
   shopSlug: string;
   business: StoreBusiness;
   product: StoreProduct;
   priority?: boolean;
+  /** When provided, tapping the photo opens a quick view instead of navigating. */
+  onQuickView?: () => void;
 }) {
   const p = product;
   const s = statusOf(asItem(p));
@@ -51,69 +127,36 @@ export default function ProductCard({
         background: "#111b21",
       }}
     >
-      <Link
-        href={href}
-        aria-label={p.name}
-        className="flex min-w-0 flex-1 flex-col outline-none"
-      >
-        {/* Square photo like the market feeds — the product fills the frame */}
-        <div className="relative aspect-square overflow-hidden" style={{ background: "#0e151a" }}>
-          {p.image ? (
-            isVideoUrl(p.image) ? (
-              <video
-                src={p.image}
-                muted
-                playsInline
-                preload="metadata"
-                className="pointer-events-none h-full w-full object-cover"
-              />
-            ) : (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={p.image}
-                alt=""
-                draggable={false}
-                loading={priority ? "eager" : "lazy"}
-                className="pointer-events-none h-full w-full object-cover transition duration-300 group-hover:scale-[1.04]"
-              />
-            )
-          ) : (
-            <span
-              className="flex h-full w-full flex-col items-center justify-center gap-1"
-              style={{ background: "linear-gradient(135deg, #123b32 0%, #0e151a 70%)" }}
-            >
-              <span className="text-[34px] font-extrabold" style={{ color: "rgba(255,255,255,0.85)" }}>
-                {p.name.slice(0, 2).toUpperCase()}
-              </span>
-              <span className="max-w-[80%] truncate text-[11px] font-semibold" style={{ color: "rgba(255,255,255,0.45)" }}>
-                {p.category}
-              </span>
-            </span>
-          )}
-          <span
-            className="absolute left-2.5 top-2.5 rounded-full px-2.5 py-1 text-[10.5px] font-bold"
-            style={{
-              background: "rgba(0,0,0,0.65)",
-              color: out ? "#e66a6a" : "#00d19f",
-              border: "1px solid rgba(255,255,255,0.14)",
-              backdropFilter: "blur(6px)",
-            }}
+      {/* Square photo like the market feeds — tap opens quick view when
+          available, otherwise the whole card body below navigates */}
+        {onQuickView ? (
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label={`Quick view ${p.name}`}
+            onClick={(e) => { e.stopPropagation(); onQuickView(); }}
+            onKeyDown={(e) => { if (e.key === "Enter") onQuickView(); }}
+            className="relative aspect-square cursor-pointer overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+            style={{ background: "#0e151a" }}
           >
-            {s.label}
-          </span>
-          {p.sold > 0 && (
-            <span
-              className="absolute bottom-2.5 left-2.5 rounded-full px-2.5 py-1 text-[10.5px] font-bold tabular-nums"
-              style={{
-                background: "rgba(0,0,0,0.65)",
-                color: "#fff",
-                border: "1px solid rgba(255,255,255,0.14)",
-              }}
-            >
-              {p.sold.toLocaleString()} sold
-            </span>
-          )}
-        </div>
+            <CardMedia p={p} s={s} out={out} priority={priority} />
+          </div>
+        ) : (
+          <Link
+            href={href}
+            aria-label={p.name}
+            className="block min-w-0 outline-none"
+          >
+            <div className="relative aspect-square overflow-hidden" style={{ background: "#0e151a" }}>
+              <CardMedia p={p} s={s} out={out} priority={priority} />
+            </div>
+          </Link>
+        )}
+        <Link
+          href={href}
+          aria-label={p.name}
+          className="flex min-w-0 flex-1 flex-col outline-none"
+        >
         {/* Jiji order: price first, then title, snippet, meta */}
         <div className="flex min-w-0 flex-1 flex-col p-3">
           <p className="text-[17px] font-extrabold tabular-nums leading-tight" style={{ color: "#00d19f" }}>
@@ -134,12 +177,12 @@ export default function ProductCard({
           </p>
         </div>
       </Link>
-      <div className="flex gap-2 px-3 pb-3">
+      <div className="flex min-w-0 gap-2 px-3 pb-3">
         {!out && (
           <button
             onClick={(e) => { e.stopPropagation(); add(p); setOpen(true); }}
             aria-label={`Add ${p.name} to cart`}
-            className="flex min-h-[44px] w-[52px] shrink-0 items-center justify-center rounded-2xl transition active:scale-[0.97]"
+            className="flex min-h-[44px] w-[48px] shrink-0 items-center justify-center rounded-xl transition active:scale-[0.97]"
             style={{ background: "rgba(255,255,255,0.08)", color: "#fff" }}
           >
             <Plus size={18} strokeWidth={2.5} />
@@ -147,7 +190,7 @@ export default function ProductCard({
         )}
         {out ? (
           <span
-            className="flex min-h-[44px] flex-1 items-center justify-center whitespace-nowrap rounded-2xl px-2 text-[13px] font-bold"
+            className="flex min-h-[44px] min-w-0 flex-1 items-center justify-center rounded-xl px-2 text-[13px] font-bold"
             style={{ background: "rgba(255,255,255,0.06)", color: "var(--text-3)" }}
           >
             Out of stock
@@ -158,11 +201,11 @@ export default function ProductCard({
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
-            className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-2 text-[13.5px] font-bold transition active:scale-[0.98]"
+            className="flex min-h-[44px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-[13.5px] font-bold transition active:scale-[0.98]"
             style={{ background: "var(--accent)", color: "#04241d" }}
           >
             <MessageCircle size={16} strokeWidth={2.25} className="shrink-0" />
-            <span className="truncate">Order now</span>
+            <span className="min-w-0 truncate">Order now</span>
           </a>
         )}
       </div>

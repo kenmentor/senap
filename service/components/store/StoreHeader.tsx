@@ -1,9 +1,10 @@
 "use client";
 
-import { MessageCircle } from "lucide-react";
+import { MessageCircle, ShoppingBag } from "lucide-react";
 import { BsPatchCheckFill } from "react-icons/bs";
 import type { StoreBusiness } from "@/lib/storefront";
 import { waDigits } from "@/lib/store";
+import { useCart } from "./CartContext";
 
 export function initialsOf(name: string): string {
   return (
@@ -13,6 +14,29 @@ export function initialsOf(name: string): string {
       .join("")
       .slice(0, 2)
       .toUpperCase() || "?"
+  );
+}
+
+/** Cart icon with order-count badge. Must render inside CartProvider. */
+function HeaderCartButton() {
+  const { count, setOpen } = useCart();
+  return (
+    <button
+      onClick={() => setOpen(true)}
+      aria-label={count > 0 ? `Open cart, ${count} items` : "Open cart"}
+      className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+      style={{ background: "rgba(255,255,255,0.08)", color: "#fff" }}
+    >
+      <ShoppingBag size={19} strokeWidth={2} />
+      {count > 0 && (
+        <span
+          className="absolute -right-1 -top-1 flex h-5 min-w-[20px] items-center justify-center rounded-full px-1 text-[11px] font-extrabold tabular-nums"
+          style={{ background: "#e66a6a", color: "#fff", border: "2px solid #111b21" }}
+        >
+          {count > 99 ? "99+" : count}
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -94,18 +118,21 @@ export default function StoreHeader({
             </span>
           </p>
         </div>
-        {chatHref ? (
-          <a
-            href={chatHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Chat with ${business.name} on WhatsApp`}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition active:scale-95"
-            style={{ background: "var(--accent)", color: "#04241d" }}
-          >
-            <MessageCircle size={20} strokeWidth={2} />
-          </a>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-2">
+          <HeaderCartButton />
+          {chatHref ? (
+            <a
+              href={chatHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Chat with ${business.name} on WhatsApp`}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+              style={{ background: "var(--accent)", color: "#04241d" }}
+            >
+              <MessageCircle size={20} strokeWidth={2} />
+            </a>
+          ) : null}
+        </div>
       </div>
     </div>
   );

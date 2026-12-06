@@ -27,8 +27,15 @@ async function forward(req: Request, path: string[]) {
       if (ct) headers["content-type"] = ct;
     }
   }
+  // Slow paths: fresh Baileys dial + QR + pairing can take 45-90s on a cold
+  // container. The default 20s abort turned every cold link into a 502 while
+  // the agent was still dialling in the background.
+  const joined = path.join("/").toLowerCase();
+  const isSlow =
+    joined.includes("start") || joined.includes("qr") || joined.includes("pairing-code");
+  const timeoutMs = isSlow ? 95000 : 20000;
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 20000);
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
   init.signal = ctrl.signal;
   try {
     const res = await fetch(target, init);

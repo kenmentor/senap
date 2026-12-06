@@ -484,6 +484,20 @@ app.get("/sessions/:userId/group-agent/status", async (c) => {
       store.nextPendingRun(userId, cfg.repeatKey),
       countMessages(userId, groupJid, "assistant", day),
     ]);
+    // Adaptive board: live bar + learned bias + health recommendation so the
+    // dashboard shows what the brain actually does per group, not just config.
+    let adapt: { speak: number; silent: number; quotedBack: number; bias: number; recommendation: string } | null = null;
+    let effectiveThreshold: number | null = null;
+    try {
+      const { loadAdapt, effectiveBar } = await import("./sessions/social/adaptive.js");
+      const base = typeof cfg.replyThreshold === "number" ? cfg.replyThreshold : 0.5;
+      const mode = (cfg as { mode?: string }).mode ?? "quiet";
+      const a = await loadAdapt(userId, groupJid, mode);
+      adapt = a;
+      effectiveThreshold = effectiveBar(base, 0, a.bias);
+    } catch {
+      /* board extras are best-effort */
+    }
     return c.json({
       userId,
       configured: true,
@@ -493,6 +507,8 @@ app.get("/sessions/:userId/group-agent/status", async (c) => {
       intervalHours: cfg.intervalHours,
       maxPerDay: cfg.maxPerDay,
       replyThreshold: typeof cfg.replyThreshold === "number" ? cfg.replyThreshold : 0.5,
+      effectiveThreshold,
+      adapt,
       sentToday,
       nextRunAt: next ? next.toISOString() : null,
     });

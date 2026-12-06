@@ -163,9 +163,14 @@ function StoreGridInner({
         ) : (
           <div className="mt-3 grid grid-cols-2 gap-3.5 md:grid-cols-3 xl:grid-cols-4">
             {filtered.map((p, i) => (
-              <div key={p.id} onClick={() => setSelectedId(p.id)} onKeyDown={(e) => { if (e.key === "Enter") setSelectedId(p.id); }} role="button" tabIndex={0} className="outline-none">
-                <ProductCard shopSlug={shopSlug} business={business} product={p} priority={i < 4} />
-              </div>
+              <ProductCard
+                key={p.id}
+                shopSlug={shopSlug}
+                business={business}
+                product={p}
+                priority={i < 4}
+                onQuickView={() => setSelectedId(p.id)}
+              />
             ))}
           </div>
         )}

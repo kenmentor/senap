@@ -200,34 +200,34 @@ export default function ProductDetail({
               </span>
             ) : (
               <>
-                <div className="flex gap-2.5">
+                <div className="flex min-w-0 gap-2.5">
                   <button
                     onClick={() => { add(product); setOpen(true); }}
-                    className="flex min-h-[52px] flex-1 items-center justify-center gap-2 rounded-2xl px-4 text-[14px] font-bold transition active:scale-[0.99]"
+                    className="flex min-h-[52px] min-w-0 flex-1 items-center justify-center gap-2 rounded-2xl px-3 text-[14px] font-bold transition active:scale-[0.99]"
                     style={{ background: "rgba(255,255,255,0.08)", color: "#fff" }}
                   >
-                    <Plus size={17} strokeWidth={2.5} /> Add to cart
+                    <Plus size={17} strokeWidth={2.5} className="shrink-0" /> <span className="min-w-0 truncate">Add to cart</span>
                   </button>
                   <a
                     href={orderLink(business.phone, business.name, product.name, price)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex min-h-[52px] flex-1 items-center justify-center gap-2 rounded-2xl px-4 text-[14px] font-bold transition active:scale-[0.99]"
+                    className="flex min-h-[52px] min-w-0 flex-1 items-center justify-center gap-2 rounded-2xl px-3 text-[14px] font-bold transition active:scale-[0.99]"
                     style={{ background: "var(--accent)", color: "#04241d" }}
                   >
                     <MessageCircle size={17} strokeWidth={2.5} className="shrink-0" />
-                    <span className="truncate">Order now</span>
+                    <span className="min-w-0 truncate">Order now</span>
                   </a>
                 </div>
               </>
             )}
-            <div className="flex gap-2.5">
+            <div className="flex min-w-0 gap-2.5">
               <button
                 onClick={shareWhatsApp}
-                className="flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-2xl px-4 text-[13.5px] font-bold transition active:scale-[0.99]"
+                className="flex min-h-[48px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-2xl px-3 text-[13.5px] font-bold transition active:scale-[0.99]"
                 style={{ background: "rgba(0,168,132,0.14)", color: "#00d19f" }}
               >
-                <MessageCircle size={16} strokeWidth={2.25} /> Share on WhatsApp
+                <MessageCircle size={16} strokeWidth={2.25} className="shrink-0" /> <span className="min-w-0 truncate">Share on WhatsApp</span>
               </button>
               <button
                 onClick={() => void copyLink()}

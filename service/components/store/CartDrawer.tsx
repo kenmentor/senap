@@ -46,6 +46,9 @@ export default function CartDrawer({
 
   const place = async () => {
     if (placing || lines.length === 0) return;
+    // Open the tab synchronously in the tap chain (async window.open gets
+    // popup-blocked) — the WhatsApp URL lands in it once the order saves.
+    const waWin = window.open("", "_blank", "noopener") as Window | null;
     setPlacing(true);
     setError(null);
     try {
@@ -59,16 +62,30 @@ export default function CartDrawer({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Checkout failed — retry.");
-      setPlaced(data as Placed);
+      const done = data as Placed;
+      setPlaced(done);
+      clear();
+      // Straight to the vendor on WhatsApp with items, prices + links.
+      if (waWin && !waWin.closed && done.waUrl) {
+        waWin.location.href = done.waUrl;
+      } else if (done.waUrl) {
+        window.location.href = done.waUrl;
+      }
     } catch (e) {
+      try {
+        waWin?.close();
+      } catch {
+        /* popup already gone */
+      }
       setError(e instanceof Error ? e.message : "Checkout failed — retry.");
     } finally {
       setPlacing(false);
     }
   };
 
+  // Above the quick-view modal (z-50) so adding from inside it visibly opens the cart.
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/70" onClick={close}>
+    <div className="fixed inset-0 z-[60] flex justify-end bg-black/70" onClick={close}>
       <div
         className="flex h-full w-full max-w-[420px] flex-col"
         style={{ background: "#111b21", borderLeft: "1px solid var(--border)", paddingBottom: "env(safe-area-inset-bottom)" }}
@@ -89,7 +106,7 @@ export default function CartDrawer({
             <div className="rounded-2xl p-4" style={{ background: "rgba(0,168,132,0.1)", border: "1px solid rgba(0,168,132,0.35)" }}>
               <p className="text-[14px] font-bold" style={{ color: "#00d19f" }}>Order saved — {formatPrice(placed.total, placed.currency)}</p>
               <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: "var(--text-2)" }}>
-                Tap below to send it to {business.name} on WhatsApp. That confirms it with the seller.
+                WhatsApp should have opened with your order for {business.name}. Didn't open? Tap below.
                 {placed.message ? ` Note: ${placed.message}` : ""}
               </p>
             </div>
@@ -100,7 +117,7 @@ export default function CartDrawer({
               className="flex min-h-[52px] items-center justify-center rounded-2xl text-[14px] font-bold"
               style={{ background: "var(--accent)", color: "#04241d" }}
             >
-              Send order on WhatsApp
+              Resend order on WhatsApp
             </a>
             <Link
               href={placed.trackUrl}

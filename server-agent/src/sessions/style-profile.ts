@@ -97,12 +97,14 @@ export async function styleDirectiveFor(
 
   const avgWords = (doc.totalWords || 0) / count;
   const emojiRate = (doc.emojiMsgs || 0) / count;
-  const pidginRate = (doc.pidginMsgs || 0) / count;
   const formalRate = (doc.formalMsgs || 0) / count;
   const greetRate = (doc.greetMsgs || 0) / count;
 
   const length = avgWords < 10 ? "short bursts" : avgWords < 30 ? "medium messages" : "long detailed messages";
-  const language = pidginRate >= 0.35 ? "Pidgin-flavored English" : formalRate >= 0.35 ? "polite formal English" : "plain simple English";
+  // Plain English is the default voice. Pidgin (still counted for stats) is
+  // never mirrored unless the owner's persona/house style explicitly asks
+  // for it — the model must not improvise it on its own.
+  const language = formalRate >= 0.35 ? "polite formal English" : "plain simple English";
   const emoji = emojiRate >= 0.5 ? "uses emoji often — mirror with one at most" : emojiRate >= 0.15 ? "uses emoji sometimes — one only if they just did" : "never uses emoji — send none";
   const greeting = greetRate >= 0.4 ? "greets on entry — greet back in their words, once" : "never greets — never greet them, not even hello";
   const samples = ((doc.samples || []) as string[]).slice(-3).map((s: string) => `"${s.slice(0, 80)}"`).join(" / ");

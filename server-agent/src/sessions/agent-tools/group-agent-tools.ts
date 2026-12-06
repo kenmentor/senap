@@ -76,7 +76,7 @@ export const groupAgentTools: ToolDefinition[] = [
         groupJid: { type: "string", description: "Group JID ending in @g.us (or phone-style id)." },
         name: { type: "string", description: "Agent's name in the group (e.g. 'Nala')." },
         role: { type: "string", description: "Agent's role (e.g. 'vibe manager', 'sales rep')." },
-        personality: { type: "string", description: "How it should come across (e.g. 'playful pidgin, never formal')." },
+        personality: { type: "string", description: "How it should come across (e.g. 'playful, never formal'). Add 'speaks Pidgin' here only if the owner explicitly wants Pidgin." },
         duty: { type: "string", description: "Extra standing duty (e.g. 'drop weekend deals every Friday')." },
         intervalHours: { type: "number", description: `Engagement rhythm in hours, ${MIN_INTERVAL_HOURS}-${MAX_INTERVAL_HOURS} (default ${DEFAULT_INTERVAL_HOURS}).` },
         maxPerDay: { type: "number", description: "Hard cap on engagement messages per day (default 4, max 20)." },

@@ -31,7 +31,7 @@ Non-goals for this spec: full RBAC/permissions UI (deferred per owner request โ€
 | 1 | Attentiveness | Use last 20 turns + summaries, not isolated prompt | `agent-runner.ts:367` truncates at 800 chars, no summary |
 | 2 | Empathy | Detect frustrated/excited/uncertain/urgent/satisfied, adjust tone | No emotion signal today |
 | 3 | Context awareness | Relationship + transaction + channel conventions (DM vs group) | Partial: `groupBlock()` + `style` + `promptNotes` |
-| 4 | Adaptability | Pidgin vs formal, short vs detailed per person | `style-profile.ts` does this per-chat, keep it |
+| 4 | Adaptability | formal vs plain, short vs detailed per person (Pidgin only when the owner opts in via persona/acts) | `style-profile.ts` does this per-chat, keep it |
 | 5 | Naturalness | Contractions, varied sentences, no repetitive greetings, max 1 emoji and only if mirrored | System prompt enforces partly, needs expression rules ยง4 |
 | 6 | Helpfulness | Solve underlying problem, not literal question | Prompt says this, no decision layer enforces |
 | 7 | Reciprocity | Ask relevant Q, acknowledge, don't interrogate | Needs one-question-max rule |
@@ -263,7 +263,7 @@ Roles never bypass permissions: routine reply auto, refund/remove-member/financi
 
 * **Senap core (same everywhere):** honesty, boundaries, escalation, no pressure, consistency.
 * **Business Character (owner-configurable, `agents` collection):** name/role/personality/acts/neverDo/greeting + sales approach (consultative/direct), language (simple/formal/Naija), verbosity. Same intelligence, different expression.
-* **Social adaptation (automatic):** per-chat style mirror + prompt notes override house voice. Never force Pidgin on formal writer.
+* **Social adaptation (automatic):** per-chat style mirror + prompt notes override house voice. Default plain simple English always; Pidgin (or any other language/dialect) only when the owner's persona, house style, or acts explicitly ask for it.
 
 Decision: per-business personality (customers think they're talking to *that shop*), shared Senap core. Confirmed.
 

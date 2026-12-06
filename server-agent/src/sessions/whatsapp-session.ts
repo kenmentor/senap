@@ -1,6 +1,7 @@
 import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
+  fetchLatestWaWebVersion,
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   type WAVersion,
@@ -15,6 +16,118 @@ import { prepareCustomerMessage } from "./message-skill.js";
 
 /** Live WA Web version for fresh dials (see dial()). Process-lifetime cache. */
 let cachedWaVersion: WAVersion | null = null;
+
+const WA_VERSION_TIMEOUT_MS = 15_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    (t as unknown as { unref?: () => void }).unref?.();
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
+async function loadVersionFromDb(): Promise<WAVersion | null> {
+  try {
+    const [{ default: mongoose }] = await Promise.all([import("mongoose")]);
+    const { ensureMongo } = await import("./mongo.js");
+    await ensureMongo();
+    const coll = mongoose.connection.db?.collection("wameta");
+    const doc = await coll?.findOne({ _id: "wa-version" } as never);
+    const v = (doc as { version?: unknown } | null)?.version;
+    if (Array.isArray(v) && v.length >= 2 && v.every((n) => typeof n === "number")) {
+      return v as WAVersion;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveVersionToDb(v: WAVersion): Promise<void> {
+  try {
+    const [{ default: mongoose }] = await Promise.all([import("mongoose")]);
+    const { ensureMongo } = await import("./mongo.js");
+    await ensureMongo();
+    const coll = mongoose.connection.db?.collection("wameta");
+    await coll?.updateOne({ _id: "wa-version" } as never, { $set: { version: v, at: new Date() } }, { upsert: true });
+  } catch {
+    /* cache is best-effort */
+  }
+}
+
+/**
+ * Resolve the WA Web version WhatsApp currently accepts. Order:
+ * memory → Mongo (fast, no HTTP, survives restarts) → live web.whatsapp.com
+ * → Baileys manifest → library default. A Mongo hit dials immediately and
+ * refreshes live in the background for next time; a 405 clears both.
+ */
+async function resolveWaVersion(): Promise<WAVersion | null> {
+  if (cachedWaVersion) return cachedWaVersion;
+  const fromDb = await loadVersionFromDb().catch(() => null);
+  if (fromDb) {
+    cachedWaVersion = fromDb;
+    console.log(`[wa] using cached WA Web v${fromDb.join(".")} (db)`);
+    // Refresh live in background so the next cold start isn't stale.
+    void withTimeout(fetchLatestWaWebVersion(), WA_VERSION_TIMEOUT_MS, "wa-version")
+      .then((live) => {
+        if (live?.isLatest && Array.isArray(live.version)) {
+          cachedWaVersion = live.version;
+          void saveVersionToDb(live.version);
+        }
+      })
+      .catch(() => {});
+    return cachedWaVersion;
+  }
+  try {
+    const live = await withTimeout(fetchLatestWaWebVersion(), WA_VERSION_TIMEOUT_MS, "wa-version");
+    if (live.isLatest) {
+      cachedWaVersion = live.version;
+      console.log(`[wa] using live WA Web v${live.version.join(".")}`);
+      void saveVersionToDb(live.version);
+      return cachedWaVersion;
+    }
+    console.warn("[wa] live version lookup not latest — trying manifest");
+  } catch {
+    console.warn("[wa] live version lookup failed — trying manifest");
+  }
+  try {
+    const { version } = await withTimeout(fetchLatestBaileysVersion(), WA_VERSION_TIMEOUT_MS, "baileys-manifest");
+    cachedWaVersion = version;
+    console.log(`[wa] using manifest WA Web v${version.join(".")}`);
+    void saveVersionToDb(version);
+    return cachedWaVersion;
+  } catch {
+    console.warn("[wa] manifest version lookup failed — using library default");
+    return null;
+  }
+}
+
+/** Drop the cached WA version so the next dial refetches (used after a 405). */
+function resetWaVersion(): void {
+  cachedWaVersion = null;
+  // Clear the persisted copy too — otherwise the next cold start reuses the
+  // rejected version and 405-loops forever.
+  void (async () => {
+    try {
+      const [{ default: mongoose }] = await Promise.all([import("mongoose")]);
+      const { ensureMongo } = await import("./mongo.js");
+      await ensureMongo();
+      await mongoose.connection.db?.collection("wameta").deleteOne({ _id: "wa-version" } as never);
+    } catch {
+      /* best effort */
+    }
+  })();
+}
 import { useMongoAuthState } from "./mongo-auth-state.js";
 import ConversationHistory from "./conversation-history.js";
 import { isChatAllowed } from "./chat-access.js";
@@ -1173,6 +1286,10 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
       pairingCode: this.pairingCode,
       lastError: this.lastError,
       me: this.sock?.user?.id ?? null,
+      // Diagnostics: lets /health (and your pinger) tell HTTP-up apart from
+      // WhatsApp-up. reconnectFailures>0 + old lastTouch = flapping socket.
+      reconnectFailures: this.reconnectFailures,
+      lastTouchAgeSec: Math.max(0, Math.round((Date.now() - this.lastTouchAt) / 1000)),
     };
   }
 
@@ -1652,6 +1769,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     remoteJid: string,
     text: string,
     quoted?: { id?: string | null; participant?: string | null; text: string },
+    mentions?: string[],
   ): Promise<void> {
     const sock = this.liveSock();
     if (!sock) {
@@ -1660,19 +1778,27 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     const clean = prepareCustomerMessage(text);
     const bubbles = clean.length <= 450 ? [clean] : splitReply(clean, 2, 320);
     const useQuote = bubbles.length === 1 && clean.length <= 200 && !!quoted?.id;
+    // Mentions: max 2, sender-only, first bubble carries them. Humans tag to
+    // address someone in a busy room — never on every reply.
+    const saneMentions = (mentions ?? []).filter((m) => typeof m === "string" && m.includes("@")).slice(0, 2);
     for (let i = 0; i < bubbles.length; i++) {
       if (i > 0) await sleep(700);
-      if (i === 0 && useQuote) {
+      if (i === 0 && (useQuote || saneMentions.length > 0)) {
         await sock.sendMessage(remoteJid, {
           text: bubbles[i],
-          contextInfo: {
-            stanzaId: quoted!.id as string,
-            participant: quoted!.participant || remoteJid,
-            quotedMessage: { conversation: quoted!.text.slice(0, 200) },
-          },
+          ...(saneMentions.length > 0 ? { mentions: saneMentions } : {}),
+          ...(useQuote
+            ? {
+                contextInfo: {
+                  stanzaId: quoted!.id as string,
+                  participant: quoted!.participant || remoteJid,
+                  quotedMessage: { conversation: quoted!.text.slice(0, 200) },
+                },
+              }
+            : {}),
         });
       } else {
-        await sendWithTyping(sock, remoteJid, bubbles[i]);
+        await sendWithTyping(sock, remoteJid, bubbles[i], i === 0 ? saneMentions : undefined);
       }
     }
     this.logOutgoing(remoteJid, text);
@@ -1958,19 +2084,11 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     // on EVERY dial — Baileys' baked default goes stale without warning, so
     // resolve the live WA Web version on each fresh dial (cheap, cached per
     // process; a restart picks up the next one).
-    try {
-      if (!cachedWaVersion) {
-        const { version } = await fetchLatestBaileysVersion();
-        cachedWaVersion = version;
-        console.log(`[wa] using WA Web v${version.join(".")}`);
-      }
-    } catch {
-      /* version lookup failed — fall back to Baileys' default */
-    }
+    const waVersion = await resolveWaVersion().catch(() => null);
 
     const sock = makeWASocket({
       logger: waLogger,
-      ...(cachedWaVersion ? { version: cachedWaVersion } : {}),
+      ...(waVersion ? { version: waVersion } : {}),
       auth: {
         creds: state.creds,
         // In-memory cache over Mongo (official Baileys perf pattern);
@@ -1999,6 +2117,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
       if (this.status === "starting") {
         console.log(`Session ${this.userId} dial stalled — closing stale socket`);
         this.status = "closed";
+        this.lastError = "WhatsApp did not answer in 45s — press Start to retry.";
         this.touchSession();
         const dead = this.sock;
         this.sock = null;
@@ -2090,6 +2209,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         if (mine) this.touchSession();
         const reason = lastDisconnect?.error;
         const reasonMsg = reason instanceof Error ? reason.message : String(reason ?? "unknown");
+        if (mine) this.lastError = reasonMsg.slice(0, 300);
         // Boom status code names the failure (401 logged out, 405 stale
         // client/version, 409 replaced elsewhere, 5xx WhatsApp-side) — the
         // message alone ("Connection Failure") never says which.
@@ -2099,6 +2219,12 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             : null;
         const offline =
           /ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|network|timeout/i.test(reasonMsg);
+        // 405 = stale WA Web version — drop the cached version so the next
+        // dial refetches live instead of retrying the rejected one forever.
+        if (mine && (reasonCode === 405 || /405|bad request|version/i.test(reasonMsg))) {
+          resetWaVersion();
+          console.log(`Session ${this.userId} got 405 — cleared cached WA version, next dial refetches.`);
+        }
         const conflicted = /conflict|replaced/i.test(reasonMsg);
         if (!mine) {
           console.log(`Session ${this.userId} stale socket closed (${reasonMsg}) — ignoring`);
@@ -2415,10 +2541,10 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     if (!text || (kind !== "text" && /^\[.*\]$/.test(text))) {
       const reply =
         kind === "audio"
-          ? "Voice note received — my network no gree play am right now, abeg type am for me?"
+          ? "Voice note received — I couldn't play it right now, please type it for me?"
           : kind === "sticker"
             ? "😄"
-            : "I see am — wetin you want make I check on am? Type am for me.";
+            : "Got it — what would you like me to check on it? Type it for me.";
       try {
         if (!alreadyLogged && rawForLog) this.logIncoming(remoteJid, rawForLog, `[${kind}]`, kind);
         this.rememberContact(remoteJid, pushName ?? undefined);
@@ -2560,10 +2686,17 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         scoped.contacts = this.contacts;
         scoped.messageLog = this.messageLog;
       }
-      // Group reply gate: confidence-scored, so the bot doesn't answer every
-      // message like a bot would. 1:1 chats always reply (unchanged).
+      // Single-pass social brain: EVERY group message goes through ONE cheap
+      // LLM call with the last 5 messages as context. It classifies (speak or
+      // stay silent) AND drafts the reply in the same call — no second "should
+      // I reply?" probe plus full loop. Silence = 1 cheap call. Simple social
+      // reply = 1 cheap call (draft sent directly). Only factual/action
+      // messages pay for the full tool loop (needsTools=true).
       let group: GroupContext | null = null;
       let moderationForAgent: { severity: number; ruleId: string; reason: string } | null = null;
+      let socialHintForAgent: string | null = null;
+      let socialTagJids: string[] = [];
+      let socialQuoteIt = false;
       if (remoteJid.endsWith("@g.us")) {
         group = await this.groupContext(remoteJid).catch(() => null);
         if (group) {
@@ -2574,93 +2707,20 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           const quotedMe = !!quotedParticipant && selfIds.some((s) => matchSelf(quotedParticipant, s));
           const lower = incomingText.toLowerCase();
           const nameHit = group.names.some((n) => n.length >= 3 && lower.includes(n));
-          const log = this.messageLog.get(remoteJid) ?? [];
-          let recentOurs = 0;
-          for (let i = log.length - 1; i >= 0 && recentOurs < 3; i--) {
-            if (log[i]?.fromMe) recentOurs++;
-            else break;
-          }
-          const { score, reasons } = this.groupReplyScore({
-            text: incomingText,
-            mentionedMe,
-            quotedMe,
-            nameHit,
-            isOwner,
-            managed: !!group.managed,
-            recentOurs,
-          });
           const addressed = mentionedMe || quotedMe || nameHit;
           group = { ...group, addressed };
-          // Participation engine: should Senap speak at all? Silence
-          // (WAIT/OBSERVE/IGNORE) is an intentional action, not a failure.
-          // Deterministic signals decide the clear cases; the aim-aware probe
-          // resolves only the ambiguous middle. Score stays as tiebreak.
-          const REPLY_AT = 0.45;
-          const SILENT_BELOW = 0.15;
-          let decision: "reply" | "silent" = score >= Math.max(REPLY_AT, group.threshold) || isOwner ? "reply" : "silent";
-          let participationReason = "score-band";
+          // Roles (for aim + moderation duty) + cheap moderation verdict first:
+          // L2+ with duty (or L3+ always) forces speech even if social says silent.
           let rolesOn: string[] = [];
+          let forceSpeak: string | null = null;
           try {
-            const { decideParticipation, maySpeak, looksAnswered } = await import("./social/participation.js");
             const { loadRoles } = await import("./agent-tools/store.js");
             const { normalizeRoles, ROLE_ORDER } = await import("../roles/roles.js");
             const rawRoles = await loadRoles(this.userId).catch(() => null);
             rolesOn = (ROLE_ORDER as string[]).filter((k) => (normalizeRoles(rawRoles) as Record<string, boolean>)[k]);
-            const recentTexts = (this.messageLog.get(remoteJid) ?? [])
-              .slice(-4)
-              .map((e) => (e.text.length > 160 ? `${e.text.slice(0, 160)}…` : e.text));
-            const nonBot = (this.messageLog.get(remoteJid) ?? []).filter((e) => !e.fromMe).slice(-2);
-            const humanAnsweredJustBefore = nonBot.length > 0 && looksAnswered(nonBot.map((e) => e.text));
-            const burstWindow = (this.messageLog.get(remoteJid) ?? []).slice(-2);
-            const sameSenderBurst =
-              burstWindow.length === 2 &&
-              !burstWindow[0].fromMe && !burstWindow[1].fromMe &&
-              burstWindow[1].ts - burstWindow[0].ts < 30_000;
-            const addressedInHistory = recentOurs > 0 || !!quotedParticipant;
-            const part = decideParticipation(
-              {
-                mentionedMe,
-                quotedMe,
-                nameHit,
-                isDirectMessage: false,
-                isOwner,
-                managed: !!group.managed,
-                recentOurs,
-                humanAnsweredJustBefore,
-                sameSenderBurst,
-              },
-              { text: incomingText, recent: recentTexts, aim: group.aim, rolesOn, addressedInHistory },
-            );
-            participationReason = `${part.action.toLowerCase()}(${part.reason})`;
-            if (!maySpeak(part.action)) {
-              // WAIT/OBSERVE/IGNORE stay silent — with one safety net: when the
-              // structural score says "clearly reply" but participation is only
-              // weakly silent, the probe still gets the final word instead of
-              // going dark. Confident IGNORE (>=0.7) skips the probe entirely.
-              const scoreSaysReply = score >= Math.max(REPLY_AT, group.threshold);
-              if (part.action === "IGNORE" && part.confidence >= 0.7) {
-                decision = isOwner ? "reply" : "silent";
-              } else if (!isOwner && (scoreSaysReply || part.reason === "ambiguous-probe")) {
-                decision = "silent"; // probe below decides
-                if (scoreSaysReply && part.reason !== "ambiguous-probe") {
-                  participationReason += "+score-probe";
-                }
-              } else {
-                decision = isOwner ? "reply" : "silent";
-              }
-            } else {
-              // Anti-flood stands even for RESPOND: never stack 3+ own messages
-              // unless the owner or an explicit address demands it.
-              decision = recentOurs >= 2 && !isOwner && !addressed ? "silent" : "reply";
-            }
-            reasons.push(participationReason);
           } catch {
-            /* participation unreadable — score bands still apply */
+            /* roles unreadable — general aim */
           }
-          // SGI moderation analyzer: runs EVEN when participation stays silent.
-          // A message can need an administrative response without deserving a
-          // conversational one. L2 warns (moderator duty required); L3+ always
-          // surfaces to the owner. Never auto-removes — human approval only.
           if (!isOwner) {
             try {
               const { analyzeModeration, recordIncident, recentIncidentCount } = await import("./social/moderation.js");
@@ -2668,18 +2728,13 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
               let verdict = analyzeModeration(incomingText, { quotedText });
               if (verdict.severity === 1 && verdict.ruleId === "SPAM_001") {
                 const priors = await recentIncidentCount(this.userId, remoteJid, senderJid).catch(() => 0);
-                if (priors >= 1) {
-                  verdict = { ...verdict, severity: 2, reason: "repeated-spam" };
-                }
+                if (priors >= 1) verdict = { ...verdict, severity: 2, reason: "repeated-spam" };
               }
               if (verdict.severity >= 2) {
                 const moderatorOn = rolesOn.includes("moderator");
                 if (verdict.severity >= 3 || moderatorOn) {
-                  decision = "reply";
+                  forceSpeak = `moderation-L${verdict.severity}(${verdict.reason})`;
                   moderationForAgent = { severity: verdict.severity, ruleId: verdict.ruleId, reason: verdict.reason };
-                  reasons.push(`moderation-L${verdict.severity}(${verdict.reason})`);
-                } else {
-                  reasons.push(`moderation-suppressed(duty-off)`);
                 }
                 void recordIncident({
                   userId: this.userId,
@@ -2694,48 +2749,109 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
               /* moderation is best-effort */
             }
           }
-          if (decision === "silent" && !isOwner && score >= SILENT_BELOW && (participationReason.includes("ambiguous-probe") || participationReason.includes("score-probe"))) {
-            const recent = (this.messageLog.get(remoteJid) ?? [])
-              .slice(-4, -1)
-              .map((e) => (e.text.length > 160 ? `${e.text.slice(0, 160)}…` : e.text));
-            const { probeGroupIntent } = await import("../assistant/agent-runner.js");
-            const probe = await probeGroupIntent({
-              aim: group.aim,
-              subject: group.subject,
-              recent,
-              sender: senderName || remoteJid.split("@")[0],
-              text: incomingText,
-            }).catch(() => null);
-            if (probe && probe.reply && probe.confidence >= group.threshold) {
-              decision = "reply";
-              reasons.push(`probe-yes(${probe.confidence})`);
-            } else if (probe) {
-              reasons.push(`probe-no(${probe.confidence})`);
-            } else {
-              // Probe down (model/timeout) — fall back to the raw score so a
-              // broken probe never mutes the group entirely.
-              reasons.push("probe-failed");
-              if (score >= group.threshold) {
-                decision = "reply";
-                reasons.push("fallback-score");
-              }
+          // Context window: last 5 messages, oldest first, current EXCLUDED.
+          const nowMs = Date.now();
+          const log = this.messageLog.get(remoteJid) ?? [];
+          const recentCtx = log.slice(-5).map((e) => {
+            const nm = e.fromMe ? "Senap(you)" : (this.contacts.get(remoteJid)?.name ?? "member");
+            return {
+              sender: e.fromMe ? "Senap(you)" : (key.participant ? (this.contacts.get(key.participant)?.name ?? key.participant.split("@")[0]) : nm),
+              text: (e.text ?? "").slice(0, 140),
+              fromMe: e.fromMe,
+              secsAgo: Math.max(0, Math.round((nowMs - e.ts) / 1000)),
+            };
+          });
+          let recentOurs = 0;
+          for (let i = log.length - 1; i >= 0 && recentOurs < 4; i--) {
+            if (log[i]?.fromMe) recentOurs++;
+            else break;
+          }
+          let secsSinceLastOurs: number | null = null;
+          for (let i = log.length - 1; i >= 0; i--) {
+            if (log[i]?.fromMe) {
+              secsSinceLastOurs = Math.max(0, Math.round((nowMs - log[i].ts) / 1000));
+              break;
             }
           }
+          let humanAnsweredJustBefore = false;
+          try {
+            const { looksAnswered } = await import("./social/participation.js");
+            const nonBot = log.filter((e) => !e.fromMe).slice(-2);
+            humanAnsweredJustBefore = nonBot.length > 0 && looksAnswered(nonBot.map((e) => e.text));
+          } catch {
+            /* treat as false */
+          }
+          const burstWindow = log.slice(-2);
+          const sameSenderBurst =
+            burstWindow.length === 2 &&
+            !burstWindow[0].fromMe && !burstWindow[1].fromMe &&
+            burstWindow[1].ts - burstWindow[0].ts < 30_000;
+          const { decideSocial } = await import("./social/decision-engine.js");
+          const { loadAdapt, effectiveBar, recordSpeak, recordSilent, recordQuotedBack } = await import("./social/adaptive.js");
+          const mode = group.managed?.mode ?? "quiet";
+          // Adaptive bar: configured threshold + learned bias + room-size
+          // penalty. The board (dashboard) shows each group's live bar.
+          let bar = group.threshold;
+          try {
+            const adapt = await loadAdapt(this.userId, remoteJid, mode);
+            bar = effectiveBar(group.threshold, group.members, adapt.bias);
+          } catch {
+            /* adapt unreadable — configured bar stands */
+          }
+          // Quote-back is the strongest "wanted" signal: someone replied to
+          // OUR message. Record it before deciding (it tunes future bias).
+          if (quotedMe && !isOwner) {
+            try {
+              recordQuotedBack(this.userId, remoteJid);
+            } catch {
+              /* stats best-effort */
+            }
+          }
+          const decision = await decideSocial({
+            text: incomingText,
+            senderName: senderName || remoteJid.split("@")[0],
+            senderJid: key.participant ?? remoteJid,
+            quotedText,
+            recent: recentCtx,
+            aim: group.aim,
+            subject: group.subject,
+            members: group.members,
+            mode,
+            threshold: bar,
+            rolesOn,
+            mentionedMe,
+            quotedMe,
+            nameHit,
+            isOwner,
+            recentOurs,
+            secsSinceLastOurs,
+            humanAnsweredJustBefore,
+            sameSenderBurst,
+          });
+          const senderJid = key.participant ?? remoteJid;
+          const tagJids = decision.tagSender && senderJid.includes("@") ? [senderJid] : [];
+          if (forceSpeak && !decision.speak) {
+            console.log(`[social-brain] "${group.subject}" silent(${decision.action}:${decision.reason}) overridden by ${forceSpeak}`);
+          }
+          const speak = decision.speak || !!forceSpeak;
           console.log(
-            `[group-gate] "${group.subject}" score=${score} threshold=${group.threshold} -> ${decision} (${reasons.join("+")})`,
+            `[social-brain] "${group.subject}" ${decision.action} conf=${decision.confidence} bar=${bar} tools=${decision.needsTools} tag=${tagJids.length > 0} quote=${decision.quote} -> ${speak ? "reply" : "silent"} (${decision.reason}${forceSpeak ? `+${forceSpeak}` : ""})`,
           );
-          if (decision === "silent") {
-            // Truly background chatter: stay silent. No random emoji spam —
-            // only a rare acknowledgement so the bot doesn't look numb.
-            // Most energy goes into actual replies (thresholds lowered above).
+          try {
+            if (speak) recordSpeak(this.userId, remoteJid);
+            else recordSilent(this.userId, remoteJid);
+          } catch {
+            /* stats best-effort */
+          }
+          if (!speak) {
             await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
-            if (Math.random() < 0.15 && mid) {
-              const picks = ["👍", "❤️"];
-              const emoji = picks[Math.floor(Math.random() * picks.length)];
+            // Rare acknowledgement so the bot doesn't look numb — much rarer
+            // than before (dolls react to everything; humans mostly don't).
+            if (Math.random() < 0.08 && mid) {
               try {
                 await psock.sendMessage(remoteJid, {
                   react: {
-                    text: emoji,
+                    text: "👍",
                     key: { remoteJid, id: mid, fromMe: false, participant: key.participant ?? null },
                   },
                 });
@@ -2745,6 +2861,42 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             }
             return;
           }
+          if (!decision.needsTools && decision.draft && !moderationForAgent) {
+            // Single-pass fast path: draft sent directly, no tool loop, no
+            // second model call. Quote/tag ride along like a human would.
+            try {
+              try {
+                await sock.readMessages([{ ...key, fromMe: false }]);
+              } catch {
+                /* receipts are cosmetic */
+              }
+              let out = decision.draft;
+              if (tagJids.length > 0 && senderName && !out.includes(`@${senderName.split(" ")[0]}`)) {
+                out = `@${senderName.split(" ")[0]} ${out}`;
+              }
+              await this.sendNaturalReply(
+                remoteJid,
+                out,
+                decision.quote ? { id: key.id, participant: key.participant, text } : undefined,
+                tagJids.length > 0 ? tagJids : undefined,
+              );
+              history.append("assistant", out);
+              await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
+            } catch (error) {
+              console.error(`Session ${this.userId} fast-path send failed:`, error);
+            }
+            return;
+          }
+          // Needs facts/tools (or moderation duty): fall through to the full
+          // agent loop with the brain's hint riding as system context.
+          socialTagJids = tagJids;
+          socialQuoteIt = decision.quote;
+          socialHintForAgent =
+            `Social brain: ${decision.action} (${decision.reason}, conf ${decision.confidence}). ` +
+            (decision.draft ? `Draft direction: "${decision.draft.slice(0, 200)}". ` : "") +
+            `Tone: ${decision.tone}. ${decision.tagSender ? "Address the sender directly (@-tag them). " : ""}` +
+            `${decision.quote ? "Quote-reply the triggering message to keep the thread. " : ""}` +
+            `Keep it to 1 short bubble unless facts demand more. Never re-greet, never repeat your last message.`;
         }
       }
       // Agent access control (dashboard Home → Agent access). Schedule,
@@ -2788,7 +2940,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             const recent = this.histories.get(remoteJid)?.all().slice(-6) ?? [];
             const greeted = recent.some((h) => h.role === "assistant");
             if (greeted) {
-              quick = "How far! Wetin can I do for you?";
+              quick = "Hello! What can I do for you?";
             } else {
               const { loadPersona } = await import("./agent-tools/store.js");
               quick =
@@ -2837,6 +2989,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           promptNotes,
           groupSocial: groupSocialText,
           moderation: moderationForAgent,
+          socialHint: socialHintForAgent,
         });
       } catch (error) {
         // Model outage (dead token, quota exhausted, timeout): stay SILENT
@@ -2887,11 +3040,12 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           ? `[agent] ${agedReply}`
           : agedReply;
       try {
-        await this.sendNaturalReply(remoteJid, finalReply, {
-          id: key.id,
-          participant: key.participant,
-          text,
-        });
+        await this.sendNaturalReply(
+          remoteJid,
+          finalReply,
+          socialQuoteIt || !isGroupChat ? { id: key.id, participant: key.participant, text } : undefined,
+          socialTagJids.length > 0 ? socialTagJids : undefined,
+        );
         await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
         // SGI: intro was just delivered — never repeat it.
         if (isGroupChat && groupSocialText) {

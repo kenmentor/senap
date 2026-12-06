@@ -4,7 +4,7 @@ import { Product } from "@/lib/db/models/Product";
 import { Order } from "@/lib/db/models/Order";
 import { Settings } from "@/lib/db/models/Settings";
 import { getStoreData } from "@/lib/storefront";
-import { waDigits } from "@/lib/store";
+import { currencySymbol, productSlug, waDigits } from "@/lib/store";
 
 /**
  * Public guest checkout — NO auth. Buyer sends { items: [{productId, qty}],
@@ -93,10 +93,26 @@ export async function POST(req: Request, { params }: { params: { slug: string } 
     });
 
     const shortId = String(doc._id).slice(-6).toUpperCase();
-    const itemText = lines.map((l) => `• ${l.name} x${l.qty}`).join("\n");
+    // Absolute store origin so product/track links are tappable in WhatsApp.
+    const fwdHost = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "";
+    const host = fwdHost.split(",")[0].trim();
+    const proto =
+      req.headers.get("x-forwarded-proto")?.split(",")[0].trim() ||
+      (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
+    const base = host ? `${proto}://${host}` : "";
+    const sym = currencySymbol(store.business.currency);
+    const itemText = lines
+      .map((l) => {
+        const line = `• ${l.name} x${l.qty} — ${sym}${(l.price * l.qty).toLocaleString("en-NG")}`;
+        const url = base ? `${base}/${slug}/${productSlug(l.name, l.productId)}` : "";
+        return url ? `${line}\n  ${url}` : line;
+      })
+      .join("\n");
+    const trackAbs = base ? `${base}/${slug}/order/${String(doc._id)}` : `/${slug}/order/${String(doc._id)}`;
     const text =
-      `Hello ${store.business.name}! Order #${shortId} from your store:\n${itemText}\nTotal: ${total.toLocaleString("en-NG")}\nName: ${customer.name}\nPhone: ${customer.phone}\nAddress: ${customer.address || "-"}` +
+      `Hello ${store.business.name}! New order #${shortId} from your store:\n${itemText}\nTotal: ${sym}${total.toLocaleString("en-NG")}\nName: ${customer.name}\nPhone: ${customer.phone}\nAddress: ${customer.address || "-"}` +
       (customer.note ? `\nNote: ${customer.note}` : "") +
+      `\nTrack: ${trackAbs}` +
       (problems.length ? `\n(${problems[0]})` : "");
     const waUrl = `https://wa.me/${waDigits(store.business.phone)}?text=${encodeURIComponent(text)}`;
 

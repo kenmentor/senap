@@ -153,6 +153,20 @@ const INTERNAL_KEYS = new Set([
   "function",
   "name",
   "arguments",
+  // Leaked send_media / tool-call JSON must never reach chat. The model
+  // sometimes prints its call as text (often with a {{chatJid}} placeholder
+  // and empty urls) instead of invoking the tool — treat those as internal.
+  "to",
+  "url",
+  "urls",
+  "caption",
+  "captions",
+  "kind",
+  "filename",
+  "fileName",
+  "image",
+  "video",
+  "chatJid",
 ]);
 
 function looksInternalJson(span: string): boolean {
@@ -201,6 +215,12 @@ function stripInternalJson(t: string): { text: string; stripped: boolean } {
 export function cleanReply(input: string): string {
   let t = (input ?? "").trim();
   if (!t) return t;
+
+  // Template placeholders are never customer-safe — the model hallucinates
+  // {{chatJid}} / {{name}} when it prints a tool call as text instead of
+  // invoking it. Drop the braces, then the JSON stripper below removes the
+  // whole leaked call.
+  t = t.replace(/\{\{\s*[a-zA-Z0-9_]+\s*\}\}/g, "");
 
   const think = stripThinkBlocks(t);
   t = think.text;

@@ -23,7 +23,12 @@ export default class SessionManager {
    * still queued. The reconciler fills these in the same order every boot.
    */
   prewarm(userId: string): WhatsappSession {
-    return this.ensureSession(userId);
+    const s = this.ensureSession(userId);
+    if (s.status === "idle") {
+      s.status = "starting";
+      s.lastError = null;
+    }
+    return s;
   }
 
   getSession(userId: string) {
@@ -72,7 +77,7 @@ export default class SessionManager {
    * reconciler's job — never touched here. Open-but-unconfirmed sessions get
    * a longer grace (the user may still press Done on the Link page).
    */
-  async sweepAbandoned(idleMs = 10 * 60_000, openIdleMs = 30 * 60_000): Promise<string[]> {
+  async sweepAbandoned(idleMs = 30 * 60_000, openIdleMs = 90 * 60_000): Promise<string[]> {
     const reaped: string[] = [];
     const mod = (await import("./agent-tools/store.js").catch(() => null)) as unknown as {
       AccountView?: { findOne(filter: Record<string, unknown>): { select(s: string): { lean(): Promise<unknown> } } };
