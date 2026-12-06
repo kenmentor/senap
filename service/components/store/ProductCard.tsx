@@ -177,20 +177,20 @@ export default function ProductCard({
           </p>
         </div>
       </Link>
-      <div className="flex min-w-0 gap-2 px-3 pb-3">
+      <div className="flex min-w-0 gap-1.5 px-2.5 pb-3">
         {!out && (
           <button
             onClick={(e) => { e.stopPropagation(); add(p); setOpen(true); }}
             aria-label={`Add ${p.name} to cart`}
-            className="flex min-h-[44px] w-[48px] shrink-0 items-center justify-center rounded-xl transition active:scale-[0.97]"
+            className="flex min-h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl transition active:scale-[0.97]"
             style={{ background: "rgba(255,255,255,0.08)", color: "#fff" }}
           >
-            <Plus size={18} strokeWidth={2.5} />
+            <Plus size={17} strokeWidth={2.5} />
           </button>
         )}
         {out ? (
           <span
-            className="flex min-h-[44px] min-w-0 flex-1 items-center justify-center rounded-xl px-2 text-[13px] font-bold"
+            className="flex min-h-[44px] min-w-0 flex-1 items-center justify-center whitespace-nowrap rounded-xl px-2 text-[12.5px] font-bold"
             style={{ background: "rgba(255,255,255,0.06)", color: "var(--text-3)" }}
           >
             Out of stock
@@ -201,11 +201,11 @@ export default function ProductCard({
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
-            className="flex min-h-[44px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-[13.5px] font-bold transition active:scale-[0.98]"
+            className="flex min-h-[44px] min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-xl px-2 text-[12.5px] font-bold transition active:scale-[0.98]"
             style={{ background: "var(--accent)", color: "#04241d" }}
           >
-            <MessageCircle size={16} strokeWidth={2.25} className="shrink-0" />
-            <span className="min-w-0 truncate">Order now</span>
+            <MessageCircle size={14} strokeWidth={2.5} className="shrink-0" />
+            <span className="truncate">Order now</span>
           </a>
         )}
       </div>

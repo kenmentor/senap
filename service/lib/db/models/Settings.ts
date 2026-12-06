@@ -11,6 +11,8 @@ export interface SettingsDoc extends Document {
     currency: string;
     timezone: string;
     address: string;
+    /** Shop vertical: "" = general store, "phones" = phones & gadgets, "office" = office supplies. Drives the agent's skill pack. */
+    category: string;
   };
   notifications: {
     orders: boolean;
@@ -49,12 +51,13 @@ const SettingsSchema = new Schema<SettingsDoc>(
     key: { type: String, required: true, unique: true, default: "default" },
     ownerId: { type: String, default: "", index: true },
     business: {
-      name: { type: String, default: "Nala Phones" },
+      name: { type: String, default: "My Shop" },
       owner: { type: String, default: "Business owner" },
-      phone: { type: String, default: "+234 801 234 5678" },
+      phone: { type: String, default: "+234 800 000 0000" },
       currency: { type: String, default: "NGN ₦" },
       timezone: { type: String, default: "Africa/Lagos (WAT)" },
-      address: { type: String, default: "12 Admiralty Way, Lekki, Lagos" }
+      address: { type: String, default: "" },
+      category: { type: String, default: "" }
     },
     notifications: {
       orders: { type: Boolean, default: true },

@@ -55,12 +55,14 @@ export default function StoreHeader({
     : null;
 
   return (
+    // Full-bleed: laps to the screen edge (cancels the page's side padding),
+    // rounded only at the bottom so it melts into the feed.
     <div
-      className="overflow-hidden rounded-b-3xl"
+      className="-mx-4 overflow-hidden rounded-b-3xl sm:-mx-6"
       style={{ borderBottom: "1px solid var(--border)" }}
     >
       <div
-        className="relative h-20 w-full overflow-hidden sm:h-28"
+        className="relative h-28 w-full overflow-hidden sm:h-36"
         style={{
           background:
             "linear-gradient(135deg, #0b3d33 0%, #0e151a 55%, #111b21 100%)",
@@ -76,6 +78,11 @@ export default function StoreHeader({
             loading="eager"
           />
         ) : null}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0"
+          style={{ background: "linear-gradient(to top, rgba(0,0,0,0.55), transparent 55%)" }}
+        />
       </div>
 
       <div

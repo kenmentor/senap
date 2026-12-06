@@ -76,12 +76,16 @@ function loadNext(fallback: string): string {
 
 export type GoogleStart = { idToken: string; next: string } | { redirected: true };
 
+export type GoogleStartMode = "auto" | "popup-only" | "redirect-only";
+
 /**
  * Popup first on every platform (redirect dies silently in partitioned mobile
- * browsers when hosted off Firebase Hosting). Redirect stays only as the
- * fallback for environments where popups are blocked.
+ * browsers when hosted off Firebase Hosting). Redirect stays as the fallback
+ * for environments where popups are blocked — and as an explicit choice on
+ * the recovery buttons, where a blind auto-fallback would just loop failure.
  */
-export async function beginGoogleSignIn(next: string): Promise<GoogleStart> {
+export async function beginGoogleSignIn(next: string, opts?: { mode?: GoogleStartMode }): Promise<GoogleStart> {
+  const mode = opts?.mode ?? "auto";
   const a = getClientAuth();
   if (!a) throw new Error("Google sign-in isn't set up yet.");
   try {
@@ -89,6 +93,15 @@ export async function beginGoogleSignIn(next: string): Promise<GoogleStart> {
   } catch {
     /* private mode — falls back to /dashboard */
   }
+  // Stale pending flags from a dead attempt make the return-trip diagnosis
+  // lie on the next try — a fresh attempt starts with a clean slate.
+  const clearRedirectFlag = () => {
+    try {
+      window.sessionStorage.removeItem("senap-redirect-pending");
+    } catch {
+      /* ignore */
+    }
+  };
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
   const markRedirect = () => {
@@ -98,20 +111,37 @@ export async function beginGoogleSignIn(next: string): Promise<GoogleStart> {
       /* private mode — diagnosis hint just won't show */
     }
   };
+  if (mode === "redirect-only") {
+    clearRedirectFlag();
+    markRedirect();
+    await signInWithRedirect(a, provider);
+    return { redirected: true };
+  }
   try {
     const cred = await signInWithPopup(a, provider);
     return { idToken: await cred.user.getIdToken(), next: loadNext(next) };
   } catch (e) {
     const code = codeOf(e);
+    if (mode === "popup-only") throw new Error(friendlyAuthError(e));
     if (
       code.includes("auth/popup-blocked") ||
       code.includes("auth/operation-not-supported-in-this-environment")
     ) {
+      clearRedirectFlag();
       markRedirect();
       await signInWithRedirect(a, provider);
       return { redirected: true };
     }
     throw new Error(friendlyAuthError(e));
+  }
+}
+
+/** Forget a dead redirect handshake (stale pending flag included). */
+export function clearRedirectState(): void {
+  try {
+    window.sessionStorage.removeItem("senap-redirect-pending");
+  } catch {
+    /* ignore */
   }
 }
 
@@ -182,6 +212,7 @@ function friendlyAuthError(e: unknown): string {
   if (code.includes("auth/account-exists-with-different-credential"))
     return "That Google account is linked another way — contact support.";
   if (code.includes("auth/user-disabled")) return "This account is disabled.";
+  if (code.includes("auth/popup-blocked")) return "The Google window was blocked — allow popups for this site, then use the pop-up button below.";
   if (code.includes("auth/popup-closed-by-user")) return "Sign-in was closed before finishing — try again.";
   if (code.includes("auth/cancelled-popup-request")) return "Sign-in was interrupted — try again.";
   if (e instanceof Error && e.message) return e.message;

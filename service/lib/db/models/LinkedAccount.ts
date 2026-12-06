@@ -14,7 +14,7 @@ const AccountSchema = new Schema<AccountDoc>(
   {
     ownerId: { type: String, default: "", index: true },
     number: { type: String, required: true, trim: true },
-    name: { type: String, required: true, default: "Nala Phones", trim: true },
+    name: { type: String, required: true, default: "My Shop", trim: true },
     linkedAt: { type: String, default: "Today" },
     engineId: { type: String, required: true, trim: true },
     unlinked: { type: Boolean, default: false }

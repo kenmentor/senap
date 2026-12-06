@@ -378,6 +378,8 @@ export interface BusinessInfo {
   currency: string;
   timezone: string;
   address: string;
+  /** Shop vertical: general | phones | office (dashboard Settings). Drives the skill pack. */
+  category?: string;
   /** Buyer storefront slug (empty = derived from the business name). */
   storeSlug?: string;
   /** Private admin line — only trusted for owner commands when verified. */

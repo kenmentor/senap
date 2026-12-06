@@ -5,12 +5,19 @@ import { Building2, Bell, Users, CreditCard, Database, TriangleAlert, Download, 
 import ConfirmDialog from "@/components/ui/confirm-dialog";
 import { NeedsLineGate, useHasLine } from "@/components/dashboard/needs-line";
 
-type Biz = { name: string; owner: string; phone: string; currency: string; timezone: string; address: string };
+type Biz = { name: string; owner: string; phone: string; currency: string; timezone: string; address: string; category: string };
+
+const SHOP_KINDS = [
+  { id: "", label: "General store" },
+  { id: "phones", label: "Phones & gadgets" },
+  { id: "office", label: "Office & business supplies" },
+  { id: "care", label: "Customer care & assistance" },
+] as const;
 type Notif = { orders: boolean; approvals: boolean; daily: boolean; lowStock: boolean; marketing: boolean; sms: boolean };
 type Member = { name: string; role: string; access: string };
 type Plan = "Starter" | "Growth" | "Scale";
 
-const DEFAULT_BIZ: Biz = { name: "Nala Phones", owner: "Business owner", phone: "+234 801 234 5678", currency: "NGN ₦", timezone: "Africa/Lagos (WAT)", address: "12 Admiralty Way, Lekki, Lagos" };
+const DEFAULT_BIZ: Biz = { name: "My Shop", owner: "Business owner", phone: "+234 800 000 0000", currency: "NGN ₦", timezone: "Africa/Lagos (WAT)", address: "", category: "" };
 const DEFAULT_NOTIF: Notif = { orders: true, approvals: true, daily: true, lowStock: true, marketing: false, sms: false };
 const DEFAULT_TEAM: Member[] = [
   { name: "Business owner", role: "Owner", access: "Full access" },
@@ -188,10 +195,20 @@ export default function SettingsPage() {
       <div className="mt-5 flex flex-col gap-3.5">
         <Section icon={Building2} title="Business profile" sub="Shown to customers in chats and receipts.">
           <div className="grid gap-3">
-            <label className="grid gap-1.5">
-              <span className="text-[12px] font-medium" style={{ color: "#8a949b" }}>Business name</span>
-              <input value={biz.name} onChange={(e) => setBiz({ ...biz, name: e.target.value })} className="rounded-xl px-3.5 text-[14px] outline-none" style={{ ...field, height: 42 }} />
-            </label>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="grid gap-1.5">
+                <span className="text-[12px] font-medium" style={{ color: "#8a949b" }}>Business name</span>
+                <input value={biz.name} onChange={(e) => setBiz({ ...biz, name: e.target.value })} className="rounded-xl px-3.5 text-[14px] outline-none" style={{ ...field, height: 42 }} />
+              </label>
+              <label className="grid gap-1.5">
+                <span className="text-[12px] font-medium" style={{ color: "#8a949b" }}>What do you sell?</span>
+                <select value={biz.category} onChange={(e) => setBiz({ ...biz, category: e.target.value })} className="rounded-xl px-3.5 text-[14px] outline-none" style={{ ...field, height: 42 }}>
+                  {SHOP_KINDS.map((k) => (
+                    <option key={k.id || "general"} value={k.id} style={{ background: "#111b21" }}>{k.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="grid gap-1.5">
                 <span className="text-[12px] font-medium" style={{ color: "#8a949b" }}>Owner</span>

@@ -160,7 +160,7 @@ export default function WelcomePage() {
               <input
                 value={businessName}
                 onChange={(e) => { setBusinessName(e.target.value); setTried(false); }}
-                placeholder="e.g. Nala Phones"
+                placeholder="e.g. My Shop"
                 autoFocus
                 className="rounded-xl px-3.5 text-[16px] outline-none sm:text-[14px]"
                 style={{ background: "rgba(255,255,255,0.04)", border: `1px solid ${tried && !nameOk ? "rgba(230,106,106,0.6)" : "rgba(255,255,255,0.09)"}`, color: "#e9edef", height: 48 }}

@@ -105,6 +105,7 @@ export function decisionBlock(decision: Decision, perception: Perception): strin
     `Your job this turn: ${decision.action} (why: ${decision.reason}). ` +
     `Customer feels ${perception.emotion}, urgency ${perception.urgency.toFixed(1)}. ` +
     `Rules: 1-3 short sentences, max one question, no interrogation. ` +
+    `SHOW FIRST on GREET/DISCOVER with no prefs: search broad + 2 photos before any question; never a bare opener. ` +
     `RECOMMEND/COMPARE=CALL search tools first then send_media. ` +
     `CLOSE=confirm stock via tool then logistics. ` +
     `NEGOTIATE=compare like-for-like then step-down option, never invent a discount. ` +

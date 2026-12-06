@@ -12,6 +12,7 @@ import {
   awaitRedirectResult,
   subscribeGoogleUser,
   authErrorCode,
+  clearRedirectState,
 } from "@/lib/firebase-client";
 
 function GoogleMark({ size = 20 }: { size?: number }) {
@@ -55,6 +56,9 @@ function SigninForm() {
   const [bounced, setBounced] = useState(false);
   // True while we wait for a Google redirect to resolve after it sent us back.
   const [returning, setReturning] = useState(false);
+  // True when the auto path hit a wall (popup blocked / redirect died) — the
+  // error block below turns into explicit recovery buttons instead of advice.
+  const [deadEnd, setDeadEnd] = useState(false);
   const [stage, setStage] = useState<"idle" | "redirecting" | "completing">("idle");
   const [error, setError] = useState<string | null>(null);
   const redirectTimer = useRef<number | null>(null);
@@ -67,15 +71,16 @@ function SigninForm() {
   // the user is busy in it, not that anything is blocked.
   useEffect(() => {
     if (stage !== "redirecting") return;
-    redirectTimer.current = window.setTimeout(() => {
-      setStage((s) => {
-        if (s === "redirecting") {
-          if (typeof document !== "undefined" && !document.hasFocus()) return s;
-          setError("Google didn't open — allow popups and try again, or use Chrome.");
-        }
-        return s === "redirecting" ? "idle" : s;
-      });
-    }, 12000);
+      redirectTimer.current = window.setTimeout(() => {
+        setStage((s) => {
+          if (s === "redirecting") {
+            if (typeof document !== "undefined" && !document.hasFocus()) return s;
+            setDeadEnd(true);
+            setError("Google didn't open — pick a way in below.");
+          }
+          return s === "redirecting" ? "idle" : s;
+        });
+      }, 12000);
     return () => {
       if (redirectTimer.current !== null) {
         window.clearTimeout(redirectTimer.current);
@@ -120,10 +125,12 @@ function SigninForm() {
         window.sessionStorage.removeItem("senap-redirect-pending");
         setReturning(true);
         setError(null); // stale popup-blocked error must not linger into the retry
+        setDeadEnd(false);
         giveUpTimer = window.setTimeout(() => {
           setReturning(false);
+          setDeadEnd(true);
           setError(
-            "Google sent you back but sign-in didn't complete in this browser. Desktop blockers are the usual cause: allow popups for this site and turn off strict tracking prevention (or Shields), then tap the button again. Mobile browsers are more permissive, which is why it works there.",
+            "Google sent you back but sign-in didn't complete in this browser. Pick a way in below — the pop-up window usually works where the redirect dies.",
           );
         }, 15000);
       }
@@ -252,6 +259,7 @@ function SigninForm() {
     }
     setError(null);
     setBounced(false);
+    setDeadEnd(false);
     setStage("redirecting");
     try {
       const started = await beginGoogleSignIn(dest);
@@ -261,9 +269,64 @@ function SigninForm() {
         return;
       }
       // Redirect path: the page navigates away. If we're still here the
-      // redirect was blocked — say so instead of hanging.
+      // redirect was blocked — offer the explicit ways in, not a dead end.
       setStage("idle");
-      setError("The Google window was blocked — allow popups/redirects and try again.");
+      setDeadEnd(true);
+      setError("The Google window was blocked — pick a way in below.");
+    } catch (e) {
+      setStage("idle");
+      const code = authErrorCode(e);
+      const base = e instanceof Error ? e.message : "Google sign-in failed — try again.";
+      setError(code ? `${base} (${code})` : base);
+    }
+  };
+
+  // Recovery path 1 — pop-up window only (no silent redirect fallback, so a
+  // blocked pop-up says so immediately instead of looping into the void).
+  // A pop-up opened from this tap works even where redirects die from
+  // blocked third-party storage, which is the usual desktop failure.
+  const goPopup = async () => {
+    if (busyRef.current) return;
+    if (!firebaseConfigured()) {
+      setError("Google sign-in isn't set up yet.");
+      return;
+    }
+    setError(null);
+    setBounced(false);
+    setStage("redirecting");
+    try {
+      const started = await beginGoogleSignIn(dest, { mode: "popup-only" });
+      if ("idToken" in started) {
+        setDeadEnd(false);
+        await finish(started.idToken, started.next);
+      }
+    } catch (e) {
+      setStage("idle");
+      const code = authErrorCode(e);
+      const base = e instanceof Error ? e.message : "Google sign-in failed — try again.";
+      setError(code ? `${base} (${code})` : base);
+    }
+  };
+
+  // Recovery path 2 — a fresh redirect with a clean handshake (stale pending
+  // flags from the dead attempt are cleared first so the diagnosis is honest).
+  const goRedirect = async () => {
+    if (busyRef.current) return;
+    if (!firebaseConfigured()) {
+      setError("Google sign-in isn't set up yet.");
+      return;
+    }
+    clearRedirectState();
+    setError(null);
+    setBounced(false);
+    setDeadEnd(false);
+    setStage("redirecting");
+    try {
+      await beginGoogleSignIn(dest, { mode: "redirect-only" });
+      // The page navigates away from here. Still here = blocked.
+      setStage("idle");
+      setDeadEnd(true);
+      setError("The redirect didn't leave this page — allow redirects for this site, or use the pop-up button.");
     } catch (e) {
       setStage("idle");
       const code = authErrorCode(e);
@@ -350,9 +413,30 @@ function SigninForm() {
       )}
 
       {error && (
-        <p className="mt-4 rounded-xl p-3 text-[13px]" style={{ background: "rgba(230,106,106,0.1)", color: "#e66a6a", border: "1px solid rgba(230,106,106,0.35)" }}>
-          {error}
-        </p>
+        <div className="mt-4 rounded-xl p-3 text-[13px]" style={{ background: "rgba(230,106,106,0.1)", color: "#e66a6a", border: "1px solid rgba(230,106,106,0.35)" }}>
+          <p>{error}</p>
+          {deadEnd && stage === "idle" && (
+            <div className="mt-3 grid gap-2">
+              <button
+                onClick={goPopup}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl text-[14px] font-bold transition active:scale-[0.99]"
+                style={{ background: "#ffffff", color: "#1f1f1f" }}
+              >
+                <GoogleMark size={18} /> Open Google in a pop-up
+              </button>
+              <button
+                onClick={goRedirect}
+                className="flex min-h-[44px] w-full items-center justify-center rounded-xl text-[13px] font-semibold transition active:bg-white/10"
+                style={{ border: "1px solid rgba(255,255,255,0.18)", color: "#e9edef" }}
+              >
+                Retry the redirect instead
+              </button>
+              <p className="text-center text-[11px] leading-relaxed" style={{ color: "#8a949b" }}>
+                Still stuck? Allow popups for this site and turn off strict tracking prevention (or Shields) — desktop blockers are the usual cause.
+              </p>
+            </div>
+          )}
+        </div>
       )}
 
       <button

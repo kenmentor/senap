@@ -49,15 +49,15 @@ export async function POST(req: Request) {
     if (taken) {
       const claimed = await LinkedAccount.findByIdAndUpdate(
         String(taken._id),
-        { $set: { ownerId: me.id, number: String(b.number).trim(), name: String(b.name || "Nala Phones").trim() || "Nala Phones", linkedAt: String(b.linkedAt || "Today"), unlinked: Boolean(b.unlinked ?? false) } },
+        { $set: { ownerId: me.id, number: String(b.number).trim(), name: String(b.name || "My Shop").trim() || "My Shop", linkedAt: String(b.linkedAt || "Today"), unlinked: Boolean(b.unlinked ?? false) } },
         { new: true },
       ).lean();
       if (claimed) return NextResponse.json(docId(claimed as unknown as { _id: unknown }), { status: 200 });
     }
     const doc = await LinkedAccount.create({
       ownerId: me.id,
-      number: String(b.number).trim(),
-      name: String(b.name || "Nala Phones").trim() || "Nala Phones",
+        number: String(b.number).trim(),
+        name: String(b.name || "My Shop").trim() || "My Shop",
       linkedAt: String(b.linkedAt || "Today"),
       engineId,
       unlinked: Boolean(b.unlinked ?? false)

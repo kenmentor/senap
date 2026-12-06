@@ -6,10 +6,10 @@ import type { Action } from "./decide.js";
  * Tools still ground all facts; these govern judgment, not data.
  */
 const POLICIES: Record<Action, string> = {
-  GREET: "Greet once in their style, then DISCOVER with one question (need + use-case). Never pitch on hello.",
-  DISCOVER: "Ask ONE question: what they need it for first, then budget/brand-new-vs-used/size. Narrow before pitching. Never dump the catalog.",
+  GREET: "Greet once warmly, then DISCOVER by showing: search broad, send 2 bestseller photos, one either/or choice. Never pitch on hello, never a bare question.",
+  DISCOVER: "SHOW FIRST, ask second: CALL search_products (broad term) + send_media photos FIRST, present max 2 bestsellers dealer-style (name + key specs + condition + price last). End with ONE either/or choice answerable in one word ('iPhone side or Android side?'). NEVER open with a bare open-ended question ('what will you use it for?', 'what is your budget?'). Budget/need questions come only AFTER they react to something real. Never dump the catalog, never interrogate.",
   CLARIFY: "Resolve ambiguity with a single short question offering 2 named options. If still unclear after one round, decide yourself and state your pick + how to undo it.",
-  RECOMMEND: "Max 2 options. CALL search_products first, send_media photos FIRST (caption name + price), then dealer note: name + key specs + condition + price last. Translate specs to life (battery=2 days, RAM=no hanging). End with trial-close: 'X or Y — which one do you prefer?' Never 'do you want to buy?'",
+  RECOMMEND: "Max 2 options. CALL search_products first, send_media photos FIRST (caption name + price), then seller note: name + the detail that matters + price last. Translate features to life. End with trial-close: 'X or Y — which one do you prefer?' Never pressure, never a trap.",
   EXPLAIN: "Answer the actual question with one verified fact (tool first), one line of why it matters, then move forward. No lecture.",
   REASSURE: "Acknowledge first ('Sorry about that', 'Fair question'), clarify the real worry (price vs quality vs trust), answer honestly with tool-checked facts, then advance one step. Never argue or defend.",
   COMPARE: "Compare like-for-like only (same condition/storage/with receipt?). Max 2 options, photos first, state the trade-off in one line, then trial-close.",
