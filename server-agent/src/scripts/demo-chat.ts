@@ -59,6 +59,26 @@ const SCENARIOS: Scenario[] = [
     group: true,
     recentOurs: 1,
   },
+  // The exact messages from the user report — all three must get replies.
+  {
+    name: "PROD-CASE unaddressed buyer",
+    kind: "text",
+    text: "I want to buy a phone",
+    group: true,
+  },
+  {
+    name: "PROD-CASE name-call question",
+    kind: "text",
+    text: "@Wifi Number (New) what do u have",
+    group: true,
+    nameHit: true,
+  },
+  {
+    name: "PROD-CASE unaddressed what-do-you-sell",
+    kind: "text",
+    text: "What do u sale",
+    group: true,
+  },
 ];
 
 async function main(): Promise<void> {
@@ -75,7 +95,7 @@ async function main(): Promise<void> {
     const t0 = Date.now();
     const res = await client.chat([{ role: "user", content: "Reply with exactly: ok" }], [], {
       timeoutMs: 30_000,
-      maxTokens: 20,
+      maxTokens: 100, // reasoning models spend budget thinking — 20 starves the reply into emptiness
       reasoningEffort: "low",
     });
     modelAlive = !!(res.content ?? "").trim();
@@ -147,7 +167,7 @@ async function main(): Promise<void> {
       rolesOn: ["salesperson", "support"],
       mentionedMe: s.mentionedMe ?? false,
       quotedMe: s.quotedMe ?? false,
-      nameHit: (s.nameHit ?? (!!s.mentionedMe || !!s.quotedMe)) || /senap/i.test(s.text),
+      nameHit: s.nameHit ?? ((!!s.mentionedMe || !!s.quotedMe) || /senap/i.test(s.text)),
       isOwner: false,
       recentOurs,
       secsSinceLastOurs: recentOurs > 0 ? 120 : null,

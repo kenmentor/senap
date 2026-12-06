@@ -99,6 +99,7 @@ ADDRESS HIERARCHY (strongest first):
 - greeting to the GROUP ("good morning everyone") = silent, don't hijack.
 - greeting to YOU ("morning Senap") = short warm reply, no pitch.
 - joke/banter between members = silent unless addressed or you own community hype duty.
+- buying question to the room ("I want to buy a phone", "what do you sell/have", "how much") = ALWAYS answer, even unaddressed. A buyer is never background chatter — this is the whole job.
 - human just answered correctly = silent, don't compete. Direct summons beats deference; name-text alone yields.
 - same sender sent 2 messages in <30s with no question yet = they are still typing, WAIT (silent now).
 - you already spoke last 2+ times = silent unless directly summoned (@/quote/owner).
@@ -180,11 +181,20 @@ export function preGate(input: DecisionInput): SocialDecision | null {
 /** Factual = needs grounding, never a vibes-only draft: prices, stock,
  *  orders, delivery, policy, specs, figures. Deterministic in code because
  *  the model cannot be trusted with this switch (it once sent a stock claim
- *  it never checked). */
-const FACTUAL_RE = /(price|cost|how much|stock|available|do you (have|sell)|deliver|order|pay|account|hour|open|close|discount|promo|location|address|size|colou?r|model|battery|ram|storage|\bgb\b|₦|NGN|\d[\d,]{3,})/i;
+ *  it never checked). Spelled like customers spell it (u/you, sale/sell). */
+const FACTUAL_RE = /(price|cost|how much|stock|available|in stock|have.*stock|we (have|sell|stock|just got)|just arrived|back in stock|new arrival|do y?ou (have|sell)|what do \w+ (have|sell|sale|deal)|wetin (you|u) (get|dey)|deliver|order|pay|account|hour|open|close|discount|promo|location|address|size|colou?r|model|battery|ram|storage|\bgb\b|₦|NGN|\d[\d,]{3,})/i;
 
-function looksFactual(text: string, draft: string): boolean {
+/** Buying intent in any spelling ("I want to buy a phone", "what do u sale",
+ *  "what do you have"). A buyer asking the room is asking the shop — this
+ *  must never die as background chatter. */
+const BUY_RE = /(how much|price|cost|stock|available|do y?ou (have|sell)|what do y?ou (sell|sale|have|deal)|i (need|want)|looking for|want to buy|\bbuy\b)/i;
+
+export function looksFactual(text: string, draft: string): boolean {
   return FACTUAL_RE.test(text) || FACTUAL_RE.test(draft);
+}
+
+function looksLikeBuyer(text: string): boolean {
+  return BUY_RE.test(text ?? "");
 }
 
 /**
@@ -259,6 +269,24 @@ async function fallback(input: DecisionInput): Promise<SocialDecision> {
       },
     );
     const speak = maySpeak(part.action);
+    // Close the old probe hole: the deterministic rules return OBSERVE
+    // ("ambiguous-probe") for unaddressed buying signals, expecting an
+    // aim-aware LLM probe that no longer exists in the single-pass engine.
+    // A buyer must never die as background chatter — route them to the full
+    // loop, which grounds facts and answers properly.
+    if (!speak && looksLikeBuyer(input.text)) {
+      return {
+        speak: true,
+        action: "RESPOND",
+        confidence: 0.65,
+        draft: "",
+        needsTools: true,
+        tagSender: input.mentionedMe || input.quotedMe,
+        quote: input.quotedMe,
+        tone: "helpful",
+        reason: `fallback-ambiguous-buyer(${part.reason})`,
+      };
+    }
     return {
       speak,
       action: part.action,
@@ -298,7 +326,7 @@ async function askBrain(input: DecisionInput, extra?: string): Promise<string> {
       ...(extra ? [{ role: "user" as const, content: extra }] : []),
     ],
     [],
-    { timeoutMs: 10_000, maxTokens: 320, reasoningEffort: "low" },
+      { timeoutMs: 15_000, maxTokens: 320, reasoningEffort: "medium" },
   );
   return (res.content ?? "").trim().split("\n")[0] ?? "";
 }
@@ -338,9 +366,13 @@ export async function decideSocial(input: DecisionInput): Promise<SocialDecision
         return { ...parsed, needsTools: true, reason: `ground-${parsed.reason}` };
       }
       // Caller bar still applies: below-threshold speech becomes OBSERVE unless
-      // it's a direct summons (mention/quote) which always breaks through.
-      // Quote-reply carries a +0.1 continuity bonus (stronger than regular).
-      const summoned = input.mentionedMe || input.quotedMe;
+      // it's a direct summons, which always breaks through. A name-call
+      // carrying a question or buying intent IS a summons ("@Wifi Number
+      // what do u have" typed as plain text has no mention tag, but it is
+      // unmistakably addressed). Quote-reply carries a +0.1 continuity bonus.
+      const summoned =
+        input.mentionedMe || input.quotedMe ||
+        (input.nameHit && (/\?\s*$/.test(input.text.trim()) || looksLikeBuyer(input.text)));
       const bonus = input.quotedMe && !input.mentionedMe ? 0.1 : 0;
       if (parsed.speak && !summoned && parsed.confidence + bonus < input.threshold) {
         // Anti-numb presence nudge: a managed non-quiet room where we have
