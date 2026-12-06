@@ -68,12 +68,22 @@ app.get("/health", async (c) => {
     /* optional */
   }
   // Model providers (labels carry key suffixes only, never keys). Empty here
-  // means EVERY text reply goes silent while reactions keep working — the
+  // means every text reply goes silent while reactions keep working — the
   // classic "bot is numb" false alarm.
   let models: string[] = [];
   try {
     const { default: AiClient } = await import("./assistant/ai-client.js");
     models = AiClient.providers();
+  } catch {
+    /* optional */
+  }
+  // Flight recorder: last inbound outcomes per line (no content, no JIDs).
+  // Send one test message, refresh, and the tail tells you exactly where it
+  // died: dropped-access / dropped-control:* / silent-brain:* / silent-model-outage / failed-delivery / replied-*.
+  let recentInbound: unknown[] = [];
+  try {
+    const { recentInbound: tail } = await import("./sessions/whatsapp-session.js");
+    recentInbound = tail(20);
   } catch {
     /* optional */
   }
@@ -86,6 +96,7 @@ app.get("/health", async (c) => {
     sessions: states.length,
     connected: states.filter((s) => s.connected).length,
     states,
+    recentInbound,
     leader,
     ...boot,
   });

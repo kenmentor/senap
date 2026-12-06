@@ -187,6 +187,29 @@ const MAX_LOGGED_PER_CHAT = 100;
 const waLogger = pino({ level: process.env.WA_LOG_LEVEL ?? "warn" });
 
 /**
+ * Inbound flight recorder: every message's OUTCOME (never content — no text,
+ * no JIDs, safe to expose in /health). When a customer swears the bot is
+ * ignoring them, the last entries here name the exact death point instead
+ * of another round of guessing. Ring buffer, in-memory, capped.
+ */
+export interface InboundTrace {
+  at: number;
+  userId: string;
+  scope: "dm" | "group" | "self";
+  kind: string;
+  outcome: string;
+}
+const inboundTrace: InboundTrace[] = [];
+const TRACE_CAP = 50;
+export function recordInbound(userId: string, scope: InboundTrace["scope"], kind: string, outcome: string): void {
+  inboundTrace.push({ at: Date.now(), userId, scope, kind, outcome });
+  while (inboundTrace.length > TRACE_CAP) inboundTrace.shift();
+}
+export function recentInbound(limit = 20): InboundTrace[] {
+  return inboundTrace.slice(-Math.max(1, Math.min(limit, TRACE_CAP)));
+}
+
+/**
  * Wrap the Baileys logger so undecryptable inbound messages (Baileys logs
  * `error in handling message` with a 428) increment a per-session counter
  * instead of vanishing silently. Everything else delegates untouched
@@ -2749,6 +2772,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
     const ageMin = Math.max(0, (Date.now() - sentAt) / 60000);
     if (ageMin > 60 * 48) {
       console.log(`[inbound] "${remoteJid}" dropped: message is ${Math.round(ageMin / 60)}h old — never blast a reply days late.`);
+      recordInbound(this.userId, remoteJid.endsWith("@g.us") ? "group" : "dm", kind, "dropped-ancient");
       return; // ancient — never blast a reply days late.
     }
 
@@ -2813,6 +2837,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             ? "the line is in EXCLUSIVE (allow-list) mode and this chat is not whitelisted"
             : "the access check hit a DB error (fail-closed)";
       console.log(`[access-gate] "${remoteJid}" dropped: ${detail} — no reply attempted.`);
+      recordInbound(this.userId, remoteJid.endsWith("@g.us") ? "group" : "dm", kind, "dropped-access");
       return;
     }
 
@@ -2897,6 +2922,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             /* receipts are cosmetic */
           }
           if (!remoteJid.endsWith("@g.us") || quotedMeNow) await tapReact("😂");
+          recordInbound(this.userId, remoteJid.endsWith("@g.us") ? "group" : selfChat ? "self" : "dm", kind, remoteJid.endsWith("@g.us") && !quotedMeNow ? "silent-group-sticker" : "reacted-sticker");
           await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
         } catch (error) {
           console.error("Message processing failed:", error);
@@ -2916,6 +2942,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           /* receipts are cosmetic — never block the reply */
         }
         await this.sendNaturalReply(remoteJid, reply, { id: key.id, participant: key.participant, text: reply });
+        recordInbound(this.userId, remoteJid.endsWith("@g.us") ? "group" : selfChat ? "self" : "dm", kind, "replied-media-ack");
         await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
       } catch (error) {
         console.error("Message processing failed:", error);
@@ -2946,6 +2973,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             /* receipts are cosmetic */
           }
           await tapReact(mirrorLaugh(text));
+          recordInbound(this.userId, remoteJid.endsWith("@g.us") ? "group" : selfChat ? "self" : "dm", kind, "reacted-laugh");
           await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
         } catch (error) {
           console.error("Message processing failed:", error);
@@ -3237,6 +3265,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             /* stats best-effort */
           }
           if (!speak) {
+            recordInbound(this.userId, "group", kind, `silent-brain:${decision.action}:${decision.reason}`.slice(0, 90));
             await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
             // Rare acknowledgement so the bot doesn't look numb — much rarer
             // than before (dolls react to everything; humans mostly don't).
@@ -3274,8 +3303,10 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
                 tagJids.length > 0 ? tagJids : undefined,
               );
               history.append("assistant", out);
+              recordInbound(this.userId, "group", kind, "replied-fast");
               await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
             } catch (error) {
+              recordInbound(this.userId, "group", kind, "failed-delivery");
               console.error(`Session ${this.userId} fast-path send failed:`, error);
             }
             return;
@@ -3310,6 +3341,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           }
           if (blocked) {
             console.log(`[access] "${remoteJid}" dropped (${blocked}) — no reply attempted.`);
+            recordInbound(this.userId, isGroupChat ? "group" : isOwner ? "self" : "dm", kind, `dropped-control:${blocked}`);
             await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
             return;
           }
@@ -3354,6 +3386,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
             }
             await this.sendNaturalReply(remoteJid, quick);
             history.append("assistant", quick);
+            recordInbound(this.userId, isOwner ? "self" : "dm", kind, "replied-smalltalk");
             await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
           } catch (error) {
             console.error("Message processing failed:", error);
@@ -3393,6 +3426,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
         // back; the owner alert carries the snippet for a manual follow-up.
         if (error instanceof ModelOutageError) {
           console.error(`Session ${this.userId} model outage, staying silent:`, error.shortCause);
+          recordInbound(this.userId, isGroupChat ? "group" : isOwner ? "self" : "dm", kind, `silent-model-outage:${error.shortCause.slice(0, 60)}`);
           await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
           const chatLabel = isGroupChat
             ? (group?.subject ?? remoteJid.split("@")[0])
@@ -3409,6 +3443,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           return;
         }
         console.error(`Session ${this.userId} agent run failed, sending fallback:`, error);
+        recordInbound(this.userId, isGroupChat ? "group" : isOwner ? "self" : "dm", kind, "replied-fallback");
         reply =
           "Sorry about that — that hiccuped on my end. Please say that again and I'll sort it out.";
       }
@@ -3440,6 +3475,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
           socialTagJids.length > 0 ? socialTagJids : undefined,
         );
         await markProcessed(this.userId, remoteJid, mid, new Date(sentAt));
+        recordInbound(this.userId, isGroupChat ? "group" : isOwner ? "self" : "dm", kind, "replied-agent");
         // SGI: intro was just delivered — never repeat it.
         if (isGroupChat && groupSocialText) {
           import("./social/group-memory.js")
@@ -3449,6 +3485,7 @@ private pushToLog(remoteJid: string, entry: BufferedMessage): void {
       } catch (error) {
         // Delivery itself failed (line dropped mid-reply): do NOT ledger it —
         // catch-up / the next message will retry instead of losing the task.
+        recordInbound(this.userId, isGroupChat ? "group" : isOwner ? "self" : "dm", kind, "failed-delivery");
         console.error(`Session ${this.userId} reply delivery failed, will retry:`, error);
       }
       } catch (error) {
